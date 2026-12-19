@@ -1,0 +1,134 @@
+name: 'n8n-xray Workflow Gatekeeper'
+description: 'Zero-dependency semantic diff, secret/broken-ref/loop linter, and PR comment generator for n8n workflows.'
+author: 'n8n-xray'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  workflow_glob:
+    description: 'Directory or path containing n8n workflow JSON files to inspect'
+    required: false
+    default: 'workflows'
+  base_ref:
+    description: 'Base git ref for PR semantic diff comparison'
+    required: false
+    default: '${{ github.event.pull_request.base.sha }}'
+  strict:
+    description: 'Fail check on warnings as well as errors'
+    required: false
+    default: 'false'
+  lang:
+    description: 'Report language (zh or en)'
+    required: false
+    default: 'zh'
+  report_file:
+    description: 'Output file path for generated Markdown PR report'
+    required: false
+    default: 'n8n-xray-pr-report.md'
+
+outputs:
+  report_path:
+    description: 'Path to the generated Markdown PR inspection report'
+    value: ${{ steps.inspect.outputs.report_path }}
+  passed:
+    description: 'Whether all inspected workflows passed safety checks (true/false)'
+    value: ${{ steps.inspect.outputs.passed }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Run n8n-xray PR Gatekeeper
+      id: inspect
+      shell: bash
+      env:
+        INPUT_DIR: ${{ inputs.workflow_glob }}
+        BASE_REF: ${{ inputs.base_ref }}
+        STRICT_MODE: ${{ inputs.strict }}
+        REPORT_LANG: ${{ inputs.lang }}
+        REPORT_FILE: ${{ inputs.report_file }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        CLI="$ACTION_DIR/bin/n8n-xray.js"
+        : > "$REPORT_FILE"
+        OVERALL_EXIT=0
+        INSPECTED_COUNT=0
+        LANG_VAL="${REPORT_LANG:-zh}"
+        EXTRA_ARGS=("--lang" "$LANG_VAL")
+        if [ "$STRICT_MODE" = "true" ]; then
+          EXTRA_ARGS+=("--strict")
+        fi
+
+        inspect_pair() {
+          local status="$1"
+          local old_repo_path="$2"
+          local new_file="$3"
+
+          case "$new_file" in
+            *.json) ;;
+            *) return 0 ;;
+          esac
+
+          if [ ! -f "$new_file" ]; then
+            return 0
+          fi
+
+          INSPECTED_COUNT=$((INSPECTED_COUNT + 1))
+          local tmp_old
+          local tmp_md
+          tmp_old=$(mktemp)
+          tmp_md=$(mktemp)
+
+          if [ "$status" != "A" ] && [ -n "$BASE_REF" ] && git show "$BASE_REF:$old_repo_path" > "$tmp_old" 2>/dev/null; then
+            if ! node "$CLI" pr-report "$tmp_old" "$new_file" "${EXTRA_ARGS[@]}" --out "$tmp_md" --github-annotations; then
+              OVERALL_EXIT=1
+            fi
+          else
+            if ! node "$CLI" pr-report --new-only "$new_file" "${EXTRA_ARGS[@]}" --out "$tmp_md" --github-annotations; then
+              OVERALL_EXIT=1
+            fi
+          fi
+
+          cat "$tmp_md" >> "$REPORT_FILE"
+          printf '\n---\n\n' >> "$REPORT_FILE"
+          rm -f "$tmp_old" "$tmp_md"
+        }
+
+        if [ -n "$BASE_REF" ] && git cat-file -e "$BASE_REF^{commit}" 2>/dev/null; then
+          while IFS=$'\t' read -r STATUS PATH1 PATH2; do
+            [ -z "$STATUS" ] && continue
+            if [[ "$STATUS" == R* ]]; then
+              inspect_pair "$STATUS" "$PATH1" "$PATH2"
+            else
+              inspect_pair "$STATUS" "$PATH1" "$PATH1"
+            fi
+          done < <(git diff -M --name-status --diff-filter=AMR "$BASE_REF" HEAD -- "$INPUT_DIR" || true)
+        else
+          if [ -e "$INPUT_DIR" ]; then
+            while IFS= read -r -d '' NEW_FILE; do
+              inspect_pair "A" "$NEW_FILE" "$NEW_FILE"
+            done < <(find "$INPUT_DIR" -type f -name '*.json' -print0 2>/dev/null || true)
+          fi
+        fi
+
+        if [ "$INSPECTED_COUNT" -eq 0 ]; then
+          if [ "$LANG_VAL" = "en" ]; then
+            echo "✅ No n8n workflow JSON files under \`$INPUT_DIR\` were modified in this PR." >> "$REPORT_FILE"
+          else
+            echo "✅ 本次变更未涉及 \`$INPUT_DIR\` 下的 n8n 工作流 JSON 文件。" >> "$REPORT_FILE"
+          fi
+        fi
+
+        echo "report_path=$REPORT_FILE" >> "$GITHUB_OUTPUT"
+        if [ "$OVERALL_EXIT" -eq 0 ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi

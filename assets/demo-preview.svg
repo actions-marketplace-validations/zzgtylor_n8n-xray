@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" width="980" height="620" role="img" aria-label="n8n-xray v2.0.0 Terminal Live Demo Preview">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b14" />
+      <stop offset="50%" stop-color="#0d1527" />
+      <stop offset="100%" stop-color="#09101d" />
+    </linearGradient>
+    <linearGradient id="headerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#131c2e" />
+    </linearGradient>
+    <filter id="winShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#000000" flood-opacity="0.55" />
+    </filter>
+  </defs>
+
+  <!-- Outer Backdrop -->
+  <rect width="980" height="620" rx="20" fill="url(#bgGrad)" />
+
+  <!-- macOS Terminal Window -->
+  <g filter="url(#winShadow)">
+    <rect x="24" y="20" width="932" height="580" rx="14" fill="#0b1120" stroke="#263449" stroke-width="1.5" />
+    <path d="M 24 34 Q 24 20 38 20 L 942 20 Q 956 20 956 34 L 956 58 L 24 58 Z" fill="url(#headerGrad)" />
+    <line x1="24" y1="58" x2="956" y2="58" stroke="#263449" stroke-width="1" />
+
+    <!-- Traffic Lights -->
+    <circle cx="48" cy="39" r="6.5" fill="#ff5f56" />
+    <circle cx="69" cy="39" r="6.5" fill="#ffbd2e" />
+    <circle cx="90" cy="39" r="6.5" fill="#27c93f" />
+
+    <!-- Window Title -->
+    <text x="490" y="43" text-anchor="middle" fill="#94a3b8" font-size="12.5" font-weight="600" font-family="SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace">npx n8n-xray demo — zsh — 108×30</text>
+  </g>
+
+  <!-- Subtle Act Accent Cards -->
+  <rect x="40" y="175" width="900" height="104" rx="8" fill="#111c33" fill-opacity="0.55" stroke="#1e3a5f" stroke-width="1" />
+  <rect x="40" y="175" width="4" height="104" rx="2" fill="#38bdf8" />
+
+  <rect x="40" y="287" width="900" height="102" rx="8" fill="#1f1322" fill-opacity="0.55" stroke="#4c1d2e" stroke-width="1" />
+  <rect x="40" y="287" width="4" height="102" rx="2" fill="#ef4444" />
+
+  <rect x="40" y="397" width="900" height="122" rx="8" fill="#14182f" fill-opacity="0.6" stroke="#3b2667" stroke-width="1" />
+  <rect x="40" y="397" width="4" height="122" rx="2" fill="#a855f7" />
+
+  <!-- Terminal Monospace Body -->
+  <g font-family="SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12.5">
+    <!-- Command Prompt -->
+    <text x="48" y="84">
+      <tspan fill="#10b981" font-weight="700">➜</tspan>
+      <tspan fill="#38bdf8" font-weight="700">  ~/my-workflows</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> $ npx n8n-xray demo --lang en</tspan>
+    </text>
+
+    <!-- Top Banner -->
+    <text x="48" y="109" fill="#475569">════════════════════════════════════════════════════════════════════════════════════════</text>
+    <text x="48" y="128" fill="#f8fafc" font-weight="700">🩻  n8n-xray v2.0.0 — 3-Act Live X-Ray Showcase (12-Node Production AI Flow)</text>
+    <text x="48" y="146" fill="#38bdf8">    Zero Runtime Dependencies · 100% Local Offline · Diff + Secret/Loop Linter + Firewall Replay</text>
+    <text x="48" y="163" fill="#475569">════════════════════════════════════════════════════════════════════════════════════════</text>
+
+    <!-- ACT 1 -->
+    <text x="56" y="195" fill="#f8fafc" font-weight="700">[ACT 1 / 3] 🔍 X-Ray Semantic Diff  (workflow-v1.json vs workflow-v2-clean.json)</text>
+    <text x="56" y="215" fill="#38bdf8">  Noise Stripped     : 7 UI distractions filtered (3 moved nodes, 3 meta fields, sticky note)</text>
+    <text x="56" y="234">
+      <tspan fill="#e2e8f0">  Real Logic Changes : </tspan>
+      <tspan fill="#f59e0b" font-weight="700">2 exact changes</tspan>
+      <tspan fill="#94a3b8"> across 12 executable nodes</tspan>
+    </text>
+    <text x="56" y="253">
+      <tspan fill="#f59e0b">    ~ 1. </tspan>
+      <tspan fill="#e2e8f0">[IF 判断] Condition threshold changed from </tspan>
+      <tspan fill="#f87171">0.7</tspan>
+      <tspan fill="#e2e8f0"> to </tspan>
+      <tspan fill="#34d399">0.85</tspan>
+    </text>
+    <text x="56" y="271">
+      <tspan fill="#f59e0b">    ~ 2. </tspan>
+      <tspan fill="#e2e8f0">[生成文案] Prompt modified (removed &quot;严格限制在140字以内&quot;)</tspan>
+    </text>
+
+    <!-- ACT 2 -->
+    <text x="56" y="307" fill="#f8fafc" font-weight="700">[ACT 2 / 3] 🛡️  Security, Broken-Ref &amp; Loop X-Ray  (workflow-v2-buggy.json)</text>
+    <text x="56" y="326">
+      <tspan fill="#ef4444" font-weight="700">  [✖ SEC001]</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> [AI 摘要 / 推送客户群通知]</tspan>
+      <tspan fill="#cbd5e1"> — Hardcoded Bearer sk-proj-... &amp; Feishu/WeCom webhook keys</tspan>
+    </text>
+    <text x="56" y="345">
+      <tspan fill="#ef4444" font-weight="700">  [✖ REF001]</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> [格式化发帖报文]</tspan>
+      <tspan fill="#cbd5e1"> — Broken ref &quot;抓新闻&quot; (likely renamed to &quot;抓取资讯&quot;)</tspan>
+    </text>
+    <text x="56" y="364">
+      <tspan fill="#ef4444" font-weight="700">  [✖ LOOP001]</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> [AI 摘要 -&gt; 失败重试回环]</tspan>
+      <tspan fill="#fca5a5"> — Unconditional infinite cycle 🔥 AI Token-Burn Alert!</tspan>
+    </text>
+    <text x="56" y="382">
+      <tspan fill="#e2e8f0">  Gatekeeper Verdict : </tspan>
+      <tspan fill="#ef4444" font-weight="700">BLOCKED (7 critical errors, 1 warning)</tspan>
+      <tspan fill="#38bdf8"> · Tip: add --sanitize to scrub in 1 click</tspan>
+    </text>
+
+    <!-- ACT 3 -->
+    <text x="56" y="417" fill="#f8fafc" font-weight="700">[ACT 3 / 3] 📼 3:00 AM Crash Diagnosis &amp; 0-Token Firewall Replay  (Step 10 Snapshot)</text>
+    <text x="56" y="436" fill="#f87171">  💥 1. Buggy Crash Pinpointed : [格式化发帖报文] threw &quot;Cannot read properties of null (reading 'map')&quot;</text>
+    <text x="56" y="455" fill="#34d399">  ⏭️  2. Fixed Version Replay   : Jumped to [格式化发帖报文], skipped 7 upstream LLM steps (0 Tokens spent!)</text>
+    <text x="56" y="474">
+      <tspan fill="#c084fc" font-weight="700">  🛡️  [FIREWALL BLOCKED]</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> [发布到 X (Twitter)]</tspan>
+      <tspan fill="#94a3b8"> -&gt; {&quot;text&quot;:&quot;SQLite-Vec 1.0 来了... #AI #Automation&quot;}</tspan>
+    </text>
+    <text x="56" y="493">
+      <tspan fill="#c084fc" font-weight="700">  🛡️  [FIREWALL BLOCKED]</tspan>
+      <tspan fill="#f8fafc" font-weight="700"> [推送客户群通知]</tspan>
+      <tspan fill="#94a3b8">    -&gt; {&quot;method&quot;:&quot;POST&quot;,&quot;jsonBody&quot;:&quot;...AI 前沿快讯 | 评分 0.93...&quot;}</tspan>
+    </text>
+    <text x="56" y="512" fill="#10b981" font-weight="700">  ✅ All 15/15 assertions passed · 0 accidental posts to X or VIP customer channels!</text>
+
+    <!-- Footer Next Steps -->
+    <text x="48" y="538" fill="#475569">────────────────────────────────────────────────────────────────────────────────────────</text>
+    <text x="48" y="558">
+      <tspan fill="#94a3b8">  Next: </tspan>
+      <tspan fill="#38bdf8" font-weight="700">npx n8n-xray check ./workflows</tspan>
+      <tspan fill="#475569">  |  </tspan>
+      <tspan fill="#38bdf8" font-weight="700">npx n8n-xray diff old.json new.json --format html -o xray.html</tspan>
+    </text>
+    <text x="48" y="578">
+      <tspan fill="#94a3b8">        </tspan>
+      <tspan fill="#10b981" font-weight="700">npx n8n-xray init</tspan>
+      <tspan fill="#64748b">               # Install Git pre-commit secret guard + GitHub Action PR Gatekeeper</tspan>
+    </text>
+  </g>
+</svg>

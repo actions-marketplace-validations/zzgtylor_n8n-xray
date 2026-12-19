@@ -1,0 +1,63 @@
+{
+  "description": "凌晨 3 点第 10 步 [格式化发帖报文] 遇到 tags: null 崩溃现场离线回放包（跳过前 7 步抓取与大模型打分，0 Token 消耗，且自动拦截第 11 步发 X 与第 12 步发客户群）",
+  "fromNode": "格式化发帖报文",
+  "now": "2026-12-17T03:00:05.000Z",
+  "env": {
+    "CUSTOMER_GROUP_WEBHOOK_URL": "mock-webhook://customer-notify-channel"
+  },
+  "inputItems": [
+    {
+      "score": 0.93,
+      "tags": null,
+      "draft": "SQLite-Vec 1.0 来了！零依赖纯 C 向量检索，不用起沉重的向量数据库容器，一个 .db 文件在本地 Node.js 和边缘端就能跑 RAG。"
+    }
+  ],
+  "nodeOutputs": {
+    "抓新闻": [
+      {
+        "title": "SQLite-Vec 1.0 Released: Zero-Dependency Vector Search Everywhere",
+        "sourceRef": "HN#42998877",
+        "author": "alexgarcia"
+      }
+    ],
+    "生成文案": [
+      {
+        "score": 0.93,
+        "tags": null,
+        "draft": "SQLite-Vec 1.0 来了！零依赖纯 C 向量检索，不用起沉重的向量数据库容器，一个 .db 文件在本地 Node.js 和边缘端就能跑 RAG。"
+      }
+    ]
+  },
+  "assertions": {
+    "expectSuccess": true,
+    "expectExecutedNodes": [
+      "格式化发帖报文",
+      "发布到 X (Twitter)",
+      "推送客户群通知",
+      "日志归档"
+    ],
+    "expectSkippedNodes": [
+      "抓新闻",
+      "AI 摘要",
+      "AI 质量打分",
+      "生成文案"
+    ],
+    "expectInterceptedNodes": [
+      "发布到 X (Twitter)",
+      "推送客户群通知"
+    ],
+    "expectNodeOutput": {
+      "格式化发帖报文": {
+        "hashtags": "#AI #Automation",
+        "score": 0.93
+      },
+      "日志归档": {
+        "archived": true
+      }
+    },
+    "expectInterceptedPayload": {
+      "发布到 X (Twitter)": "SQLite-Vec 1.0 来了",
+      "推送客户群通知": "AI 前沿快讯"
+    }
+  }
+}

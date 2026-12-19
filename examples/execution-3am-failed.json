@@ -1,0 +1,159 @@
+{
+  "id": "exec-20261217-030004",
+  "finished": false,
+  "mode": "trigger",
+  "startedAt": "2026-12-17T03:00:01.020Z",
+  "stoppedAt": "2026-12-17T03:00:04.518Z",
+  "status": "error",
+  "data": {
+    "resultData": {
+      "lastNodeExecuted": "格式化发帖报文",
+      "error": {
+        "message": "Cannot read properties of null (reading 'map')",
+        "node": {
+          "name": "格式化发帖报文",
+          "type": "n8n-nodes-base.code"
+        }
+      },
+      "runData": {
+        "定时触发": [
+          {
+            "startTime": 1797476401020,
+            "executionTime": 2,
+            "data": {
+              "main": [[{ "json": { "timestamp": "2026-12-17T03:00:01.020Z" } }]]
+            }
+          }
+        ],
+        "抓新闻": [
+          {
+            "startTime": 1797476401050,
+            "executionTime": 410,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "title": "SQLite-Vec 1.0 Released: Zero-Dependency Vector Search Everywhere",
+                      "sourceRef": "HN#42998877",
+                      "author": "alexgarcia"
+                    }
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "清洗去重": [
+          {
+            "startTime": 1797476401470,
+            "executionTime": 8,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "title": "SQLite-Vec 1.0 Released: Zero-Dependency Vector Search Everywhere",
+                      "sourceRef": "HN#42998877",
+                      "author": "alexgarcia"
+                    }
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "AI 摘要": [
+          {
+            "startTime": 1797476401500,
+            "executionTime": 1120,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "summary": "SQLite-Vec 1.0 正式发布，纯 C 零依赖实现本地嵌入式向量检索，可在浏览器 WASM、树莓派与边缘端直接运行。"
+                    }
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "AI 质量打分": [
+          {
+            "startTime": 1797476402650,
+            "executionTime": 890,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "score": 0.93,
+                      "tags": null,
+                      "summary": "SQLite-Vec 1.0 正式发布，纯 C 零依赖实现本地嵌入式向量检索，可在浏览器 WASM、树莓派与边缘端直接运行。"
+                    }
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "IF 判断": [
+          {
+            "startTime": 1797476403550,
+            "executionTime": 3,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "score": 0.93,
+                      "tags": null,
+                      "summary": "SQLite-Vec 1.0 正式发布，纯 C 零依赖实现本地嵌入式向量检索，可在浏览器 WASM、树莓派与边缘端直接运行。"
+                    }
+                  }
+                ],
+                []
+              ]
+            }
+          }
+        ],
+        "生成文案": [
+          {
+            "startTime": 1797476403560,
+            "executionTime": 940,
+            "data": {
+              "main": [
+                [
+                  {
+                    "json": {
+                      "score": 0.93,
+                      "tags": null,
+                      "draft": "SQLite-Vec 1.0 来了！零依赖纯 C 向量检索，不用起沉重的向量数据库容器，一个 .db 文件在本地 Node.js 和边缘端就能跑 RAG。"
+                    }
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "格式化发帖报文": [
+          {
+            "startTime": 1797476404510,
+            "executionTime": 8,
+            "source": [
+              {
+                "previousNode": "生成文案",
+                "previousNodeOutput": 0
+              }
+            ],
+            "error": {
+              "message": "Cannot read properties of null (reading 'map')"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

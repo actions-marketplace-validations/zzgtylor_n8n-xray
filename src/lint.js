@@ -1,0 +1,1293 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { resolveLang, createColorizer, deepClone, findBestNodeMatch } = require('./utils/helpers');
+const {
+  isStickyNote,
+  isErrorTriggerNode,
+  isProductionTriggerNode,
+  isLoopGuardNode,
+  isMaxLimitGuardNode,
+  isAiOrLlmNode,
+  isPaidOrExternalHttpNode,
+  buildWorkflowGraph,
+} = require('./utils/graph');
+const { extractNodeReferencesFromParameters } = require('./utils/expression');
+const { renderLintHtmlReport, renderDirectoryHtmlReport } = require('./htmlReport');
+
+const PLACEHOLDER_RE =
+  /^(?:<YOUR_[A-Z0-9_]+>|<REDACTED[^>]*>|YOUR_[A-Z0-9_]+|REPLACE_ME|CHANGE_ME|TODO|\*{3,}|x{3,}|dummy|placeholder)$/i;
+
+const SENSITIVE_KEY_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|secret|secret[_-]?key|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|webhook[_-]?key|webhook[_-]?token)$|^(?:apiKey|secretKey|accessToken|authToken|privateKey|clientSecret|webhookKey|x-api-key|authorization)$/i;
+
+const CONFIG_ENUM_ALLOWLIST = new Set([
+  'header',
+  'headers',
+  'bearer',
+  'query',
+  'cookie',
+  'cookies',
+  'body',
+  'basic',
+  'digest',
+  'oauth',
+  'oauth1',
+  'oauth2',
+  'none',
+  'null',
+  'undefined',
+  'true',
+  'false',
+  'custom',
+  'default',
+  'enabled',
+  'disabled',
+  'active',
+  'inactive',
+  'string',
+  'number',
+  'boolean',
+  'object',
+  'array',
+  'json',
+  'text',
+  'form',
+  'manual',
+  'automatic',
+  'auto',
+  'predefined',
+  'generic',
+  'credentials',
+  'credential',
+  'env',
+  'environment',
+  'production',
+  'staging',
+  'development',
+  'sha256',
+  'hmac',
+  'hs256',
+  'rs256',
+  'get',
+  'post',
+  'put',
+  'patch',
+  'delete',
+  'optional',
+  'required',
+]);
+
+const PHONE_CONTEXT_KEY_RE =
+  /(?:phone|mobile|tel|telephone|cell|contact|sms|whatsapp|手机|电话|联系方式|手机号)/i;
+
+const PHONE_INLINE_CONTEXT_RE =
+  /(?:phone|mobile|tel|contact|sms|手机|电话|联系方式|手机号)\s*[:=："'`\s]{0,6}$/i;
+
+const SECRET_PATTERNS = [
+  {
+    kindZh: 'PEM 私钥明文块',
+    kindEn: 'plaintext PEM private key block',
+    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g,
+    sanitizeAs: 'pem',
+  },
+  {
+    kindZh: '数据库连接串明文密码 (DB Connection URI)',
+    kindEn: 'database connection URI password',
+    regex: /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/[^:\s'"`]+:)(?!<YOUR_|\{\{)([^@\s'"`]+)(@[^\s'"`]+)/gi,
+    sanitizeAs: 'db_uri',
+  },
+  {
+    kindZh: '硬编码 JWT Token',
+    kindEn: 'hardcoded JWT token',
+    regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: 'OpenAI / DeepSeek / Anthropic API Key',
+    kindEn: 'OpenAI / DeepSeek / Anthropic API Key',
+    regex: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: 'AWS Access Key ID',
+    kindEn: 'AWS Access Key ID',
+    regex: /\bAKIA[0-9A-Z]{16}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: '阿里云 AccessKey ID',
+    kindEn: 'Alibaba Cloud AccessKey ID',
+    regex: /\bLTAI[A-Za-z0-9]{12,24}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: '腾讯云 SecretId',
+    kindEn: 'Tencent Cloud SecretId',
+    regex: /\bAKID[A-Za-z0-9]{16,32}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: 'GitHub Personal Access Token',
+    kindEn: 'GitHub Personal Access Token',
+    regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: 'Google API Key',
+    kindEn: 'Google API Key',
+    regex: /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: 'Slack API Token',
+    kindEn: 'Slack API Token',
+    regex: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g,
+    sanitizeAs: 'token',
+  },
+  {
+    kindZh: '硬编码 Bearer Token',
+    kindEn: 'hardcoded Bearer token',
+    regex: /\bBearer\s+(?!\{\{|\$[A-Za-z_]|<YOUR_|YOUR_)[A-Za-z0-9._~+/=-]{16,}\b/g,
+    sanitizeAs: 'bearer',
+  },
+];
+
+const WEBHOOK_PATTERNS = [
+  {
+    kindZh: '飞书/Lark 机器人私密 Webhook',
+    kindEn: 'Feishu/Lark private bot webhook URL',
+    regex: /(?:https?:\/\/)?open\.(?:feishu|larksuite)\.cn\/open-apis\/bot\/v2\/hook\/(?!<YOUR_|\{\{)[A-Za-z0-9-]{8,}/g,
+    replacement: 'https://open.feishu.cn/open-apis/bot/v2/hook/<YOUR_WEBHOOK_KEY>',
+  },
+  {
+    kindZh: '企业微信机器人私密 Webhook',
+    kindEn: 'WeCom private bot webhook URL',
+    regex: /(?:https?:\/\/)?qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=(?!<YOUR_|\{\{)[A-Za-z0-9-]{8,}/g,
+    replacement: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<YOUR_WEBHOOK_KEY>',
+  },
+  {
+    kindZh: '钉钉机器人私密 Webhook',
+    kindEn: 'DingTalk private bot webhook URL',
+    regex: /(?:https?:\/\/)?oapi\.dingtalk\.com\/robot\/send\?access_token=(?!<YOUR_|\{\{)[A-Za-z0-9_-]{8,}/g,
+    replacement: 'https://oapi.dingtalk.com/robot/send?access_token=<YOUR_WEBHOOK_KEY>',
+  },
+  {
+    kindZh: 'Slack 私密 Incoming Webhook',
+    kindEn: 'Slack private incoming webhook URL',
+    regex: /(?:https?:\/\/)?hooks\.slack\.com\/services\/(?!<YOUR_|\{\{)[A-Za-z0-9/_-]{12,}/g,
+    replacement: 'https://hooks.slack.com/services/<YOUR_WEBHOOK_KEY>',
+  },
+  {
+    kindZh: 'Discord 私密 Webhook',
+    kindEn: 'Discord private webhook URL',
+    regex: /(?:https?:\/\/)?(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/(?!<YOUR_|\{\{)[A-Za-z0-9_-]{12,}/g,
+    replacement: 'https://discord.com/api/webhooks/<YOUR_WEBHOOK_ID>/<YOUR_WEBHOOK_TOKEN>',
+  },
+  {
+    kindZh: 'Telegram Bot 私密 Token URL',
+    kindEn: 'Telegram bot private token URL',
+    regex: /(?:https?:\/\/)?api\.telegram\.org\/bot[0-9]{6,}:(?!<YOUR_|\{\{)[A-Za-z0-9_-]{20,}/g,
+    replacement: 'https://api.telegram.org/bot<YOUR_BOT_TOKEN>',
+  },
+  {
+    kindZh: 'URL 查询参数明文密钥',
+    kindEn: 'URL query parameter plaintext secret',
+    regex: /([?&](?:api_key|apikey|access_token|auth_token|secret|webhook_key)=)(?!<YOUR_|\{\{)[A-Za-z0-9._-]{12,}/gi,
+    replacement: '$1<YOUR_API_KEY>',
+  },
+  {
+    kindZh: '内网私有 IP 地址暴露',
+    kindEn: 'internal private IP address exposure',
+    regex: /https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d+)?/g,
+    replacement: 'https://internal-api.example.com',
+  },
+];
+
+function maskSecretPreview(raw) {
+  const s = String(raw || '').replace(/\s+/g, ' ');
+  if (s.length <= 12) return '***';
+  return `${s.slice(0, 8)}...${s.slice(-4)}`;
+}
+
+function isPureDynamicOrPlaceholder(val) {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  if (PLACEHOLDER_RE.test(trimmed)) return true;
+  if (/^Bearer\s+(?:<YOUR_[A-Z0-9_]+>|\{\{.*\}\})$/i.test(trimmed)) return true;
+
+  if ((trimmed.startsWith('=') || trimmed.includes('{{')) && /\{\{[\s\S]*\}\}/.test(trimmed)) {
+    const stripped = trimmed.replace(/^=/, '').replace(/\{\{[\s\S]*?\}\}/g, '').trim();
+    if (stripped === '' || /^Bearer$/i.test(stripped)) {
+      const hasHardcodedSecret = SECRET_PATTERNS.some((p) => {
+        p.regex.lastIndex = 0;
+        return p.regex.test(trimmed);
+      });
+      if (!hasHardcodedSecret) return true;
+    }
+  }
+  return false;
+}
+
+function isLikelyPlaintextSecretValue(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (isPureDynamicOrPlaceholder(trimmed)) return false;
+  if (CONFIG_ENUM_ALLOWLIST.has(trimmed.toLowerCase())) return false;
+  if (trimmed.length < 8) return false;
+
+  if (/^[A-Za-z]+$/.test(trimmed) && trimmed.length < 20) {
+    return false;
+  }
+  if (/^[a-z]+(?:[_-][a-z]+)+$/i.test(trimmed) && !/\d/.test(trimmed) && trimmed.length < 16) {
+    return false;
+  }
+
+  const hasDigitOrSymbol = /[0-9!@#$%^&*+=._/-]/.test(trimmed);
+  const hasLetter = /[A-Za-z]/.test(trimmed);
+  return trimmed.length >= 12 || (hasLetter && hasDigitOrSymbol);
+}
+
+function tryParseRawJsonContainer(str) {
+  if (typeof str !== 'string') return null;
+  const trimmed = str.trim();
+  if (trimmed.startsWith('=')) return null;
+  if (
+    !(trimmed.startsWith('{') && trimmed.endsWith('}')) &&
+    !(trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = false }) {
+  if (typeof value === 'string') {
+    if (value.trim().length === 0) return false;
+
+    const parsedJson = tryParseRawJsonContainer(value);
+    if (parsedJson) {
+      return scanValueForSecrets(parsedJson, {
+        nodeName,
+        locationPath: `${locationPath}(json)`,
+        findings,
+        isEn,
+      });
+    }
+
+    let matchedByPattern = false;
+
+    for (const pat of WEBHOOK_PATTERNS) {
+      pat.regex.lastIndex = 0;
+      let m;
+      while ((m = pat.regex.exec(value)) !== null) {
+        matchedByPattern = true;
+        findings.push({
+          ruleId: 'SEC001',
+          severity: 'error',
+          nodeName,
+          path: locationPath,
+          message: isEn
+            ? `Hardcoded ${pat.kindEn} detected in configuration (${maskSecretPreview(m[0])})`
+            : `检测到${pat.kindZh}写死在配置中 (${maskSecretPreview(m[0])})`,
+          suggestion: isEn
+            ? 'Use environment expression `={{ $env.WEBHOOK_URL }}` or run `n8n-xray check --sanitize` to scrub secrets'
+            : '请改用环境变量 `={{ $env.WEBHOOK_URL }}` 或执行 `n8n-xray check --sanitize` 一键脱敏',
+        });
+      }
+    }
+
+    for (const pat of SECRET_PATTERNS) {
+      pat.regex.lastIndex = 0;
+      let m;
+      while ((m = pat.regex.exec(value)) !== null) {
+        if (pat.sanitizeAs === 'bearer' && (/\bsk-/.test(m[0]) || /\beyJ/.test(m[0]))) continue;
+        matchedByPattern = true;
+        findings.push({
+          ruleId: 'SEC001',
+          severity: 'error',
+          nodeName,
+          path: locationPath,
+          message: isEn
+            ? `Hardcoded ${pat.kindEn} detected in plaintext (${maskSecretPreview(m[0])})`
+            : `检测到${pat.kindZh}明文硬编码 (${maskSecretPreview(m[0])})`,
+          suggestion: isEn
+            ? 'Migrate to n8n Credentials store or reference `={{ $env.API_KEY }}`'
+            : '请迁移至 n8n Credentials 凭证管理或使用 `={{ $env.API_KEY }}` 引用环境变量',
+        });
+      }
+    }
+
+    return matchedByPattern;
+  }
+
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => {
+      scanValueForSecrets(item, {
+        nodeName,
+        locationPath: `${locationPath}[${idx}]`,
+        findings,
+        isEn,
+      });
+    });
+    return false;
+  }
+
+  if (value && typeof value === 'object') {
+    if (
+      typeof value.name === 'string' &&
+      typeof value.value === 'string' &&
+      SENSITIVE_KEY_RE.test(value.name.trim())
+    ) {
+      const hitPattern = scanValueForSecrets(value.value, {
+        nodeName,
+        locationPath: `${locationPath}.value(${value.name})`,
+        findings,
+        isEn,
+      });
+      if (!hitPattern && isLikelyPlaintextSecretValue(value.value)) {
+        findings.push({
+          ruleId: 'SEC001',
+          severity: 'error',
+          nodeName,
+          path: `${locationPath}.value(${value.name})`,
+          message: isEn
+            ? `Sensitive header/parameter "${value.name}" contains hardcoded plaintext secret (${maskSecretPreview(value.value)})`
+            : `敏感请求头/参数 "${value.name}" 存在明文密钥硬编码 (${maskSecretPreview(value.value)})`,
+          suggestion: isEn
+            ? 'Use n8n Header Auth credentials or `={{ $env.API_KEY }}` environment variable'
+            : '请改用 n8n Header Auth 凭证或 `={{ $env.API_KEY }}` 环境变量',
+        });
+      }
+      return true;
+    }
+
+    for (const [k, v] of Object.entries(value)) {
+      const nextPath = locationPath ? `${locationPath}.${k}` : k;
+      if (typeof v === 'string' && SENSITIVE_KEY_RE.test(k)) {
+        const hitPattern = scanValueForSecrets(v, {
+          nodeName,
+          locationPath: nextPath,
+          findings,
+          isEn,
+        });
+        if (!hitPattern && isLikelyPlaintextSecretValue(v)) {
+          const envVarName = k.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+          findings.push({
+            ruleId: 'SEC001',
+            severity: 'error',
+            nodeName,
+            path: nextPath,
+            message: isEn
+              ? `Sensitive field "${k}" contains hardcoded plaintext credential (${maskSecretPreview(v)})`
+              : `敏感属性 "${k}" 存在明文硬编码凭证 (${maskSecretPreview(v)})`,
+            suggestion: isEn
+              ? `Use \`={{ $env.${envVarName} }}\` or n8n Credentials store`
+              : `请改用 \`={{ $env.${envVarName} }}\` 或 n8n Credentials`,
+          });
+        }
+      } else {
+        scanValueForSecrets(v, {
+          nodeName,
+          locationPath: nextPath,
+          findings,
+          isEn,
+        });
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Runs all static safety, integrity, loop, and production reliability checks on a workflow JSON.
+ */
+function lintWorkflow(workflow, { strict = false, lang } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const isEn = resolvedLang === 'en';
+  const findings = [];
+  const graph = buildWorkflowGraph(workflow);
+  const allNodes = graph.nodes;
+  const executableNodes = allNodes.filter((n) => n && !isStickyNote(n));
+  const existingNodeNames = executableNodes.map((n) => n.name).filter(Boolean);
+
+  // 1. SEC001: Hardcoded Secrets & Private Webhooks
+  for (const node of executableNodes) {
+    scanValueForSecrets(node.parameters || {}, {
+      nodeName: node.name,
+      locationPath: 'parameters',
+      findings,
+      isEn,
+    });
+  }
+  if (workflow?.pinData && Object.keys(workflow.pinData).length > 0) {
+    for (const [pinnedNodeName, pinnedVal] of Object.entries(workflow.pinData)) {
+      scanValueForSecrets(pinnedVal, {
+        nodeName: pinnedNodeName,
+        locationPath: `pinData.${pinnedNodeName}`,
+        findings,
+        isEn,
+      });
+    }
+  }
+
+  // 2. REF001 & REF002: Broken Node Rename References & Non-Upstream References
+  for (const node of executableNodes) {
+    const refs = extractNodeReferencesFromParameters(node.parameters || {}, 'parameters');
+    const seenRefs = new Set();
+    const ancestors = graph.getAncestors(node.name);
+
+    for (const ref of refs) {
+      const dedupKey = `${ref.refNodeName}::${ref.paramPath}`;
+      if (seenRefs.has(dedupKey)) continue;
+      seenRefs.add(dedupKey);
+
+      if (!graph.nodesByName.has(ref.refNodeName)) {
+        const match = findBestNodeMatch(ref.refNodeName, existingNodeNames);
+        const renameHint = match
+          ? isEn
+            ? ` (likely renamed to "${match.name}")`
+            : `（疑似已重命名为 "${match.name}"）`
+          : '';
+        findings.push({
+          ruleId: 'REF001',
+          severity: 'error',
+          nodeName: node.name,
+          path: ref.paramPath,
+          message: isEn
+            ? `References non-existent node "${ref.refNodeName}"${renameHint} in expression: \`${ref.rawMatch}\``
+            : `引用了不存在的节点 "${ref.refNodeName}"${renameHint}，表达式片段: \`${ref.rawMatch}\``,
+          suggestion: match
+            ? isEn
+              ? `Update node name in \`${ref.rawMatch}\` to "${match.name}"`
+              : `请将 \`${ref.rawMatch}\` 中的节点名更新为 "${match.name}"`
+            : isEn
+            ? `Verify whether upstream node "${ref.refNodeName}" was deleted or renamed`
+            : `请检查上游节点 "${ref.refNodeName}" 是否已被删除或改名`,
+        });
+      } else if (ref.refNodeName !== node.name && !ancestors.has(ref.refNodeName)) {
+        findings.push({
+          ruleId: 'REF002',
+          severity: 'warning',
+          nodeName: node.name,
+          path: ref.paramPath,
+          message: isEn
+            ? `Referenced node "${ref.refNodeName}" is not an upstream ancestor of "${node.name}" (\`${ref.rawMatch}\`)`
+            : `引用的节点 "${ref.refNodeName}" 并非当前节点的上游祖先节点 (\`${ref.rawMatch}\`)`,
+          suggestion: isEn
+            ? `Ensure "${ref.refNodeName}" executes upstream of "${node.name}" to avoid runtime unexecuted-node errors`
+            : `请确认 "${ref.refNodeName}" 在执行拓扑中位于 "${node.name}" 之前，否则运行时可能报未执行错误`,
+        });
+      }
+    }
+  }
+
+  // 3. LOOP001 & LOOP002: Directed Cycle, Inescapable Multi-Branch Trap & AI Token Burn Detection
+  const cycles = graph.findCycles();
+  const canTerminateMap = cycles.length > 0 ? graph.computeTerminationMap() : new Map();
+
+  for (const cycle of cycles) {
+    const uniqueNames = cycle.slice(0, -1);
+    const cycleNodes = uniqueNames.map((name) => graph.nodesByName.get(name)).filter(Boolean);
+    const hasGuardNode = cycleNodes.some(isLoopGuardNode);
+    const canActuallyEscape =
+      hasGuardNode && uniqueNames.every((nName) => canTerminateMap.get(nName) === true);
+
+    const hasMaxLimit = cycleNodes.some(isMaxLimitGuardNode);
+    const aiNodes = cycleNodes.filter(isAiOrLlmNode);
+    const paidNodes = cycleNodes.filter(isPaidOrExternalHttpNode);
+    const cycleDisplay = cycle.join(' -> ');
+
+    if (!canActuallyEscape) {
+      const trapReason = hasGuardNode
+        ? isEn
+          ? `Cycle [${cycleDisplay}] contains a branching node, but EVERY output branch loops back with zero terminating exit!`
+          : `环路 [${cycleDisplay}] 虽包含分支节点，但所有输出分支最终均回流进环路无逃逸出口，构成 100% 死循环！`
+        : isEn
+        ? `Unconditional infinite loop detected with no exit condition: [${cycleDisplay}].`
+        : `检测到无退出条件的死循环闭环: [${cycleDisplay}]。`;
+      const burnTag =
+        aiNodes.length > 0 || paidNodes.length > 0
+          ? isEn
+            ? ` 🔥 High-Risk Token/Quota Burn Alert (external/AI nodes inside loop: ${paidNodes.map((n) => n.name).join(', ')})!`
+            : ` 🔥 Token/额度烧穿高危预警（环内含外部/AI节点: ${paidNodes.map((n) => n.name).join(', ')}）！`
+          : '';
+      findings.push({
+        ruleId: 'LOOP001',
+        severity: 'error',
+        nodeName: uniqueNames[0],
+        path: 'connections',
+        message: `${trapReason}${burnTag}`,
+        suggestion: isEn
+          ? 'Ensure at least one IF / Switch / SplitInBatches branch exits the cycle and add a Limit / max-iteration guard'
+          : '请确保环内 IF / Switch / SplitInBatches 至少有一条分支通向环外终止路径，并增加 Limit 最大循环次数保护',
+      });
+    } else if (aiNodes.length > 0 && !hasMaxLimit) {
+      findings.push({
+        ruleId: 'LOOP002',
+        severity: 'warning',
+        nodeName: aiNodes[0].name,
+        path: 'connections',
+        message: isEn
+          ? `🔥 AI Loop Token-Burn Risk: Cycle [${cycleDisplay}] invokes LLM node(s) (${aiNodes.map((n) => n.name).join(', ')}) without a max iteration cap`
+          : `🔥 AI 环路烧钱风险预警: 环路 [${cycleDisplay}] 包含大模型节点 (${aiNodes.map((n) => n.name).join(', ')}) 且未检测到最大循环次数限制`,
+        suggestion: isEn
+          ? 'Add a Limit node or retryCount cap (e.g. <= 3 attempts) to prevent runaway LLM API charges'
+          : '建议在环路中增加 Limit 节点或 retryCount 最大重试上限（如 <= 3 次），防止条件恒真烧穿 API 额度',
+      });
+    }
+  }
+
+  // 4. REL001 & REL002: Production Stability & Orphan Nodes
+  const prodTriggers = executableNodes.filter(isProductionTriggerNode);
+  if (prodTriggers.length > 0) {
+    const hasErrorWorkflow = Boolean(workflow?.settings?.errorWorkflow);
+    const hasErrorTrigger = executableNodes.some(isErrorTriggerNode);
+    const externalNodes = executableNodes.filter(isPaidOrExternalHttpNode);
+    const hasNodeLevelFallback =
+      externalNodes.length > 0 &&
+      externalNodes.every((n) => (n.onError && n.onError !== 'stopWorkflow') || n.continueOnFail === true);
+
+    if (!hasErrorWorkflow && !hasErrorTrigger && !hasNodeLevelFallback) {
+      findings.push({
+        ruleId: 'REL001',
+        severity: 'warning',
+        nodeName: prodTriggers[0].name,
+        path: 'settings.errorWorkflow',
+        message: isEn
+          ? `Production workflow (trigger: "${prodTriggers[0].name}") has no Error Workflow alert or node-level fallback configured`
+          : `线上自动触发工作流（触发器: "${prodTriggers[0].name}"）未配置 Error Workflow 报错告警通知或节点级容错兜底`,
+        suggestion: isEn
+          ? 'Bind `errorWorkflow` in Workflow Settings or configure `onError` fallback branches on external requests'
+          : '建议在工作流 Settings 中绑定 `errorWorkflow` 告警工作流，或为关键外部请求配置 `onError` 错误分支',
+      });
+    }
+  }
+
+  const orphans = graph.findOrphanNodes();
+  for (const orphan of orphans) {
+    findings.push({
+      ruleId: 'REL002',
+      severity: 'warning',
+      nodeName: orphan.name,
+      path: 'connections',
+      message: isEn
+        ? `Node "${orphan.name}" (${orphan.type}) has zero incoming or outgoing connections (orphan node)`
+        : `节点 "${orphan.name}" (${orphan.type}) 没有任何输入与输出连线，属于孤立废弃节点`,
+      suggestion: isEn
+        ? 'Remove unused orphan nodes or wire them into the active workflow graph'
+        : '请清理无用废弃节点或将其接入主流程，保持工作流拓扑整洁',
+    });
+  }
+
+  const errors = findings.filter((f) => f.severity === 'error');
+  const warnings = findings.filter((f) => f.severity === 'warning');
+  const passed = strict ? errors.length === 0 && warnings.length === 0 : errors.length === 0;
+
+  return {
+    passed,
+    strict,
+    workflowName: workflow?.name || 'Untitled Workflow',
+    nodeCount: executableNodes.length,
+    errorCount: errors.length,
+    warningCount: warnings.length,
+    findings,
+  };
+}
+
+function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = false, parentKey = '', stats }) {
+  if (typeof str !== 'string' || str.length === 0) return str;
+
+  if (!isCodeScript && !usePlaceholderOnly) {
+    const parsedJson = tryParseRawJsonContainer(str);
+    if (parsedJson) {
+      const cleanedJsonObj = sanitizeParametersDeep(parsedJson, stats, parentKey, true);
+      return JSON.stringify(cleanedJsonObj);
+    }
+  }
+
+  const plainMode = isCodeScript || usePlaceholderOnly;
+  let out = str;
+
+  for (const pat of WEBHOOK_PATTERNS) {
+    pat.regex.lastIndex = 0;
+    if (pat.regex.test(out)) {
+      pat.regex.lastIndex = 0;
+      out = out.replace(pat.regex, () => {
+        stats.webhooksRedacted++;
+        return pat.replacement;
+      });
+    }
+  }
+
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.sanitizeAs === 'pem') {
+      pat.regex.lastIndex = 0;
+      if (pat.regex.test(out)) {
+        pat.regex.lastIndex = 0;
+        out = out.replace(pat.regex, () => {
+          stats.secretsRedacted++;
+          return '<YOUR_PRIVATE_KEY_PEM>';
+        });
+      }
+    } else if (pat.sanitizeAs === 'db_uri') {
+      pat.regex.lastIndex = 0;
+      if (pat.regex.test(out)) {
+        pat.regex.lastIndex = 0;
+        out = out.replace(pat.regex, (_full, prefix, _pwd, suffix) => {
+          stats.secretsRedacted++;
+          return `${prefix}<YOUR_DB_PASSWORD>${suffix}`;
+        });
+      }
+    }
+  }
+
+  const bearerFullRe = /\bBearer\s+(?!\{\{|\$[A-Za-z_]|<YOUR_|YOUR_)[A-Za-z0-9._~+/=-]{16,}\b/g;
+  if (bearerFullRe.test(out)) {
+    bearerFullRe.lastIndex = 0;
+    out = out.replace(bearerFullRe, () => {
+      stats.secretsRedacted++;
+      if (plainMode) return 'Bearer <YOUR_API_KEY>';
+      return 'Bearer {{ $env.API_KEY }}';
+    });
+    if (!plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
+      out = '=' + out;
+    }
+  }
+
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.sanitizeAs !== 'token') continue;
+    pat.regex.lastIndex = 0;
+    if (pat.regex.test(out)) {
+      pat.regex.lastIndex = 0;
+      out = out.replace(pat.regex, () => {
+        stats.secretsRedacted++;
+        return plainMode ? '<YOUR_API_KEY>' : '{{ $env.API_KEY }}';
+      });
+      if (!plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
+        out = '=' + out;
+      }
+    }
+  }
+
+  const emailRe = /(?<!:\/\/)\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+  if (emailRe.test(out)) {
+    emailRe.lastIndex = 0;
+    out = out.replace(emailRe, (match, offset) => {
+      const before = out.slice(Math.max(0, offset - 25), offset);
+      if (/<YOUR_DB_PASSWORD>$/.test(before)) return match;
+      stats.piiRedacted++;
+      return 'user@example.com';
+    });
+  }
+
+  const explicitCnPhoneRe = /(?<![0-9A-Za-z_-])(?:\+86[- ]?|86[- ])1[3-9]\d{9}(?![0-9A-Za-z_-])/g;
+  if (explicitCnPhoneRe.test(out)) {
+    explicitCnPhoneRe.lastIndex = 0;
+    out = out.replace(explicitCnPhoneRe, () => {
+      stats.piiRedacted++;
+      return '<REDACTED_PHONE>';
+    });
+  }
+
+  const hasPhoneKeyContext = PHONE_CONTEXT_KEY_RE.test(parentKey);
+  const barePhoneRe = /(?<![0-9A-Za-z_/-])1[3-9]\d{9}(?![0-9A-Za-z_/-])/g;
+  if (barePhoneRe.test(out)) {
+    barePhoneRe.lastIndex = 0;
+    out = out.replace(barePhoneRe, (match, offset) => {
+      const prefixWindow = out.slice(Math.max(0, offset - 24), offset);
+      if (hasPhoneKeyContext || PHONE_INLINE_CONTEXT_RE.test(prefixWindow)) {
+        stats.piiRedacted++;
+        return '<REDACTED_PHONE>';
+      }
+      return match;
+    });
+  }
+
+  return out;
+}
+
+function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral = false) {
+  const isCodeKey = /^(?:jsCode|functionCode|pythonCode)$/i.test(parentKey);
+
+  if (typeof value === 'string') {
+    if (!isCodeKey && !insideJsonLiteral && tryParseRawJsonContainer(value)) {
+      return sanitizeStringValue(value, { isCodeScript: false, usePlaceholderOnly: false, parentKey, stats });
+    }
+
+    if (SENSITIVE_KEY_RE.test(parentKey) && isLikelyPlaintextSecretValue(value)) {
+      const prevCount = stats.secretsRedacted + stats.webhooksRedacted;
+      const patternCleaned = sanitizeStringValue(value, {
+        isCodeScript: isCodeKey,
+        usePlaceholderOnly: insideJsonLiteral,
+        parentKey,
+        stats,
+      });
+      if (stats.secretsRedacted + stats.webhooksRedacted > prevCount) {
+        return patternCleaned;
+      }
+      stats.secretsRedacted++;
+      if (insideJsonLiteral || isCodeKey) {
+        return /^authorization$/i.test(parentKey) ? 'Bearer <YOUR_API_KEY>' : '<YOUR_API_KEY>';
+      }
+      return `={{ $env.${parentKey.toUpperCase().replace(/[^A-Z0-9_]/g, '_')} }}`;
+    }
+
+    return sanitizeStringValue(value, {
+      isCodeScript: isCodeKey,
+      usePlaceholderOnly: insideJsonLiteral,
+      parentKey,
+      stats,
+    });
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeParametersDeep(item, stats, parentKey, insideJsonLiteral));
+  }
+
+  if (value && typeof value === 'object') {
+    const out = {};
+    if (
+      typeof value.name === 'string' &&
+      typeof value.value === 'string' &&
+      SENSITIVE_KEY_RE.test(value.name.trim())
+    ) {
+      const cleanedVal = sanitizeStringValue(value.value, {
+        isCodeScript: false,
+        usePlaceholderOnly: insideJsonLiteral,
+        parentKey: value.name.trim(),
+        stats,
+      });
+      out.name = value.name;
+      if (cleanedVal !== value.value) {
+        out.value = cleanedVal;
+      } else if (isLikelyPlaintextSecretValue(value.value)) {
+        stats.secretsRedacted++;
+        if (insideJsonLiteral) {
+          out.value = /^authorization$/i.test(value.name.trim())
+            ? 'Bearer <YOUR_API_KEY>'
+            : '<YOUR_API_KEY>';
+        } else {
+          out.value = /^authorization$/i.test(value.name.trim())
+            ? '=Bearer {{ $env.API_KEY }}'
+            : '={{ $env.API_KEY }}';
+        }
+      } else {
+        out.value = value.value;
+      }
+      for (const [k, v] of Object.entries(value)) {
+        if (k !== 'name' && k !== 'value') {
+          out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral);
+        }
+      }
+      return out;
+    }
+
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral);
+    }
+    return out;
+  }
+
+  return value;
+}
+
+/**
+ * Produces a sanitized copy of a workflow JSON safe for public sharing on GitHub / X.
+ */
+function sanitizeWorkflow(workflow) {
+  const clean = deepClone(workflow);
+  const stats = {
+    secretsRedacted: 0,
+    webhooksRedacted: 0,
+    piiRedacted: 0,
+    credentialsScrubbed: 0,
+    pinDataCleared: false,
+    staticDataCleared: false,
+  };
+
+  if (Array.isArray(clean.nodes)) {
+    for (const node of clean.nodes) {
+      if (node.parameters) {
+        node.parameters = sanitizeParametersDeep(node.parameters, stats, 'parameters', false);
+      }
+      if (node.credentials && typeof node.credentials === 'object') {
+        for (const [credType, credVal] of Object.entries(node.credentials)) {
+          if (credVal && typeof credVal === 'object') {
+            if (credVal.id && credVal.id !== '<YOUR_CREDENTIAL_ID>') {
+              credVal.id = '<YOUR_CREDENTIAL_ID>';
+              stats.credentialsScrubbed++;
+            }
+            if (credVal.name && !credVal.name.startsWith('<YOUR_')) {
+              credVal.name = `<YOUR_${credType.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}_CREDENTIAL>`;
+            }
+          }
+        }
+      }
+      if (node.webhookId) {
+        node.webhookId = '<YOUR_WEBHOOK_ID>';
+      }
+    }
+  }
+
+  if (clean.pinData && Object.keys(clean.pinData).length > 0) {
+    clean.pinData = {};
+    stats.pinDataCleared = true;
+  }
+  if (clean.staticData) {
+    clean.staticData = null;
+    stats.staticDataCleared = true;
+  }
+  if (clean.meta && typeof clean.meta === 'object' && clean.meta.instanceId) {
+    clean.meta.instanceId = '<SANITIZED_INSTANCE_ID>';
+  }
+
+  return {
+    sanitizedWorkflow: clean,
+    stats,
+  };
+}
+
+const IGNORED_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.gemini-task',
+  'coverage',
+  'dist',
+  'build',
+  '.next',
+  '.cache',
+]);
+
+const KNOWN_NON_WORKFLOW_FILENAMES = new Set([
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'jsconfig.json',
+  'composer.json',
+  'renovate.json',
+]);
+
+/**
+ * Determines whether a parsed JSON object is a genuine n8n workflow file
+ * (top-level object with `Array.isArray(obj.nodes)`, excluding execution dumps & mock packs).
+ */
+function isN8nWorkflowObject(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (!Array.isArray(obj.nodes)) return false;
+  if (obj.resultData || (obj.data && obj.data.resultData)) return false;
+  return obj.nodes.every(
+    (n) =>
+      n &&
+      typeof n === 'object' &&
+      !Array.isArray(n) &&
+      (typeof n.name === 'string' || typeof n.type === 'string')
+  );
+}
+
+/**
+ * Recursively scans a directory for genuine n8n workflow JSON files and runs `lintWorkflow` on each.
+ */
+function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = false } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const isEn = resolvedLang === 'en';
+  const resolvedDir = path.resolve(dirPath);
+
+  if (!fs.existsSync(resolvedDir)) {
+    throw new Error(isEn ? `Directory not found: ${dirPath}` : `目录不存在: ${dirPath}`);
+  }
+  const stat = fs.statSync(resolvedDir);
+  if (!stat.isDirectory()) {
+    throw new Error(isEn ? `Not a directory: ${dirPath}` : `路径不是文件夹: ${dirPath}`);
+  }
+
+  const jsonFiles = [];
+  function walkDir(curr) {
+    const entries = fs.readdirSync(curr, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (IGNORED_SCAN_DIRS.has(ent.name) || ent.name.startsWith('.tmp-')) continue;
+        walkDir(path.join(curr, ent.name));
+      } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.json')) {
+        jsonFiles.push(path.join(curr, ent.name));
+      }
+    }
+  }
+  walkDir(resolvedDir);
+
+  const results = [];
+  const skippedFiles = [];
+  const workflowsByPath = new Map();
+
+  for (const absFile of jsonFiles) {
+    const relPath = path.relative(resolvedDir, absFile) || path.basename(absFile);
+    const baseNameLower = path.basename(absFile).toLowerCase();
+    if (KNOWN_NON_WORKFLOW_FILENAMES.has(baseNameLower)) {
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(absFile, 'utf8'));
+    } catch {
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    if (!isN8nWorkflowObject(parsed)) {
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    const lintRes = lintWorkflow(parsed, { strict, lang: resolvedLang });
+    if (_collectWorkflows) {
+      workflowsByPath.set(absFile, parsed);
+    }
+    results.push({
+      filePath: absFile,
+      relativePath: relPath,
+      workflowName: lintRes.workflowName,
+      nodeCount: lintRes.nodeCount,
+      passed: lintRes.passed,
+      errorCount: lintRes.errorCount,
+      warningCount: lintRes.warningCount,
+      findings: lintRes.findings,
+    });
+  }
+
+  const passedCount = results.filter((r) => r.passed).length;
+  const failedCount = results.length - passedCount;
+  const totalErrors = results.reduce((s, r) => s + r.errorCount, 0);
+  const totalWarnings = results.reduce((s, r) => s + r.warningCount, 0);
+  const passed = failedCount === 0;
+
+  const summary = {
+    passed,
+    strict,
+    directory: dirPath,
+    totalWorkflows: results.length,
+    passedCount,
+    failedCount,
+    totalErrors,
+    totalWarnings,
+    skippedFiles,
+    results,
+  };
+
+  if (_collectWorkflows) {
+    Object.defineProperty(summary, '_workflowsByPath', {
+      value: workflowsByPath,
+      enumerable: false,
+    });
+  }
+
+  return summary;
+}
+
+function formatGithubAnnotations(lintResult, filePath = 'workflow.json', { lang } = {}) {
+  const isEn = resolveLang(lang) === 'en';
+  return lintResult.findings
+    .map((f) => {
+      const level = f.severity === 'error' ? 'error' : 'warning';
+      const msg = isEn
+        ? `[${f.ruleId}] Node "${f.nodeName}" (${f.path}): ${f.message} | Fix: ${f.suggestion}`
+        : `[${f.ruleId}] 节点 "${f.nodeName}" (${f.path}): ${f.message} | 建议: ${f.suggestion}`;
+      return `::${level} file=${filePath},title=n8n-xray ${f.ruleId}::${msg.replace(/\r?\n/g, ' ')}`;
+    })
+    .join('\n');
+}
+
+function formatDirectoryLintReport(scanResult, { format = 'text', color, lang } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const isEn = resolvedLang === 'en';
+
+  if (format === 'json') {
+    return JSON.stringify(scanResult, null, 2);
+  }
+
+  if (format === 'html') {
+    return renderDirectoryHtmlReport(scanResult, {
+      workflowsByPath: scanResult._workflowsByPath || new Map(),
+      lang: resolvedLang,
+    });
+  }
+
+  if (format === 'markdown') {
+    const md = [];
+    md.push(
+      isEn
+        ? `## 🏆 n8n-xray Repository Workflow Health Leaderboard (\`${scanResult.directory}\`)`
+        : `## 🏆 n8n-xray 仓库级工作流健康度汇总报告 (\`${scanResult.directory}\`)`
+    );
+    md.push('');
+    md.push(
+      isEn
+        ? `- **Workflows Scanned**: **${scanResult.totalWorkflows}** (Passed: **${scanResult.passedCount}** · Blocked: **${scanResult.failedCount}** · Auto-skipped non-workflow JSONs: **${scanResult.skippedFiles.length}**)`
+        : `- **扫描工作流总数**：**${scanResult.totalWorkflows}**（通过：**${scanResult.passedCount}** · 阻断：**${scanResult.failedCount}** · 自动跳过非工作流 JSON：**${scanResult.skippedFiles.length}**）`
+    );
+    md.push(
+      isEn
+        ? `- **Total Findings**: **${scanResult.totalErrors}** Error(s) · **${scanResult.totalWarnings}** Warning(s)`
+        : `- **隐患统计**：累计 **${scanResult.totalErrors}** 个高危错误 · **${scanResult.totalWarnings}** 个警告`
+    );
+    md.push('');
+    md.push(
+      isEn
+        ? '| Status | File | Workflow | Nodes | Errors | Warnings |'
+        : '| 状态 | 文件路径 | 工作流名称 | 节点数 | Error | Warning |'
+    );
+    md.push('| :--- | :--- | :--- | :---: | :---: | :---: |');
+    for (const r of scanResult.results) {
+      const st = r.passed ? (isEn ? '✅ PASS' : '✅ 通过') : isEn ? '❌ BLOCKED' : '❌ 阻断';
+      md.push(
+        `| ${st} | \`${r.relativePath}\` | ${r.workflowName.replace(/\|/g, '\\|')} | ${r.nodeCount} | ${r.errorCount} | ${r.warningCount} |`
+      );
+    }
+    for (const r of scanResult.results) {
+      if (r.findings.length === 0) continue;
+      md.push('');
+      md.push(`### 📄 \`${r.relativePath}\` (${r.workflowName})`);
+      for (const f of r.findings) {
+        const icon = f.severity === 'error' ? '🔴' : '🟡';
+        md.push(`- ${icon} **\`${f.ruleId}\`** [\`${f.nodeName}\`]: ${f.message}`);
+      }
+    }
+    return md.join('\n');
+  }
+
+  const c = createColorizer(color);
+  const out = [];
+  out.push(
+    c.bold(
+      isEn
+        ? `🏆 n8n-xray Repository Health Leaderboard — ${scanResult.directory}`
+        : `🏆 n8n-xray 仓库级工作流批量体检汇总 — ${scanResult.directory}`
+    )
+  );
+  out.push(c.gray('─'.repeat(72)));
+  out.push(
+    isEn
+      ? `📂 Workflows: ${c.bold(String(scanResult.totalWorkflows))} | ${c.green(`${scanResult.passedCount} passed`)} | ${
+          scanResult.failedCount > 0 ? c.red(`${scanResult.failedCount} blocked`) : c.gray('0 blocked')
+        } | ${c.gray(`skipped ${scanResult.skippedFiles.length} non-workflow JSON(s)`)}`
+      : `📂 识别工作流: ${c.bold(String(scanResult.totalWorkflows))} 个 | ${c.green(`${scanResult.passedCount} 通过`)} | ${
+          scanResult.failedCount > 0 ? c.red(`${scanResult.failedCount} 阻断`) : c.gray('0 阻断')
+        } | ${c.gray(`自动跳过 ${scanResult.skippedFiles.length} 个非工作流 JSON`)}`
+  );
+  out.push('');
+
+  if (scanResult.results.length === 0) {
+    out.push(
+      c.yellow(
+        isEn
+          ? '⚠️  No n8n workflow JSON files found in target directory.'
+          : '⚠️  目标目录下未找到包含 nodes 数组的 n8n 工作流 JSON 文件。'
+      )
+    );
+    return out.join('\n');
+  }
+
+  for (const r of scanResult.results) {
+    const icon = r.passed ? c.green('✔ PASS ') : c.red('✖ BLOCK');
+    const counts = `${r.errorCount > 0 ? c.red(`${r.errorCount} err`) : c.green('0 err')} / ${
+      r.warningCount > 0 ? c.yellow(`${r.warningCount} warn`) : c.gray('0 warn')
+    }`;
+    out.push(`  ${icon}  ${c.bold(r.relativePath)} ${c.gray(`(${r.nodeCount} nodes · ${r.workflowName})`)} — ${counts}`);
+    for (const f of r.findings) {
+      const fTag = f.severity === 'error' ? c.red(`[✖ ${f.ruleId}]`) : c.yellow(`[⚠ ${f.ruleId}]`);
+      out.push(`           ${fTag} [${f.nodeName}] ${f.message}`);
+    }
+  }
+
+  out.push(c.gray('─'.repeat(72)));
+  out.push(
+    scanResult.passed
+      ? c.green(
+          c.bold(
+            isEn
+              ? `✅ All ${scanResult.totalWorkflows} workflow(s) passed safety gatekeeper!`
+              : `✅ 全部 ${scanResult.totalWorkflows} 个工作流均通过安全门禁检查！`
+          )
+        )
+      : c.red(
+          c.bold(
+            isEn
+              ? `❌ Gatekeeper blocked: ${scanResult.failedCount} workflow(s) contain critical safety issues (${scanResult.totalErrors} errors, ${scanResult.totalWarnings} warnings).`
+              : `❌ 门禁拦截：检出 ${scanResult.failedCount} 个不合规工作流（共 ${scanResult.totalErrors} 个高危错误，${scanResult.totalWarnings} 个警告）。`
+          )
+        )
+  );
+  return out.join('\n');
+}
+
+function formatLintReport(lintResult, { format = 'text', color, sanitizeSummary, lang, workflow } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const isEn = resolvedLang === 'en';
+
+  if (format === 'json') {
+    return JSON.stringify(
+      {
+        ...lintResult,
+        ...(sanitizeSummary ? { sanitize: sanitizeSummary } : {}),
+      },
+      null,
+      2
+    );
+  }
+
+  if (format === 'html') {
+    return renderLintHtmlReport(lintResult, {
+      workflow,
+      sanitizeSummary,
+      lang: resolvedLang,
+    });
+  }
+
+  if (format === 'markdown') {
+    const md = [];
+    const statusBadge = lintResult.passed
+      ? isEn
+        ? '✅ **PASSED**'
+        : '✅ **安检通过 (PASSED)**'
+      : isEn
+      ? `❌ **BLOCKED: ${lintResult.errorCount} critical error(s), ${lintResult.warningCount} warning(s)**`
+      : `❌ **安检未通过：检出 ${lintResult.errorCount} 项高危隐患，${lintResult.warningCount} 项警告**`;
+    md.push(
+      isEn
+        ? '## 🛡️ n8n-xray Workflow Security & Stability Inspection Report'
+        : '## 🛡️ n8n-xray 工作流安全与稳定性体检报告'
+    );
+    md.push('');
+    md.push(
+      isEn
+        ? `- **Workflow**: \`${lintResult.workflowName}\` (${lintResult.nodeCount} executable nodes)`
+        : `- **工作流**：\`${lintResult.workflowName}\`（共 ${lintResult.nodeCount} 个执行节点）`
+    );
+    md.push(`- **${isEn ? 'Status' : '结论'}**: ${statusBadge}`);
+    md.push('');
+
+    if (lintResult.findings.length === 0) {
+      md.push(
+        isEn
+          ? '> 🎉 Zero hardcoded secrets, broken node references, infinite loops, or reliability issues detected!'
+          : '> 🎉 未检出任何密钥泄密、改名断链、死循环或稳定性隐患！'
+      );
+    } else {
+      md.push(
+        isEn
+          ? '| Severity | Rule | Node | Finding | Remediation |'
+          : '| 级别 | 规则码 | 所在节点 | 隐患详情 | 修复建议 |'
+      );
+      md.push('| :--- | :--- | :--- | :--- | :--- |');
+      for (const f of lintResult.findings) {
+        const icon = f.severity === 'error' ? '🔴 Error' : '🟡 Warn';
+        md.push(
+          `| ${icon} | \`${f.ruleId}\` | \`${f.nodeName}\` | ${f.message.replace(/\|/g, '\\|')} | ${f.suggestion.replace(/\|/g, '\\|')} |`
+        );
+      }
+    }
+
+    if (sanitizeSummary) {
+      md.push('');
+      md.push(
+        isEn
+          ? `> 🧼 **Sanitized Template Exported**: Saved to \`${sanitizeSummary.outputPath}\` (redacted ${sanitizeSummary.stats.secretsRedacted} secret(s), ${sanitizeSummary.stats.webhooksRedacted} private webhook(s), ${sanitizeSummary.stats.credentialsScrubbed} credential ID(s)${sanitizeSummary.stats.pinDataCleared ? ', cleared pinData' : ''}).`
+          : `> 🧼 **脱敏导出完成**：已输出至 \`${sanitizeSummary.outputPath}\`（清理密钥 ${sanitizeSummary.stats.secretsRedacted} 处、私密 Webhook ${sanitizeSummary.stats.webhooksRedacted} 处、凭证 ID ${sanitizeSummary.stats.credentialsScrubbed} 处${sanitizeSummary.stats.pinDataCleared ? '、已清空 pinData' : ''}）。`
+      );
+    }
+
+    return md.join('\n');
+  }
+
+  const c = createColorizer(color);
+  const out = [];
+  out.push(
+    c.bold(
+      isEn
+        ? `🛡️  n8n-xray Security & Stability Report — ${lintResult.workflowName} (${lintResult.nodeCount} nodes)`
+        : `🛡️  n8n-xray 上线与开源安检报告 — ${lintResult.workflowName} (${lintResult.nodeCount} 节点)`
+    )
+  );
+  out.push(c.gray('─'.repeat(68)));
+
+  if (lintResult.findings.length === 0) {
+    out.push(
+      c.green(
+        isEn
+          ? '✅ All checks passed! Zero hardcoded secrets, broken references, infinite loops, or orphan nodes.'
+          : '✅ 体检全绿通过！未发现硬编码密钥、节点断链、死循环或孤立节点。'
+      )
+    );
+  } else {
+    for (const f of lintResult.findings) {
+      const badge =
+        f.severity === 'error' ? c.red(c.bold(`[✖ ${f.ruleId}]`)) : c.yellow(c.bold(`[⚠ ${f.ruleId}]`));
+      out.push(`${badge} ${c.bold(`[${f.nodeName}]`)} ${c.gray(`(${f.path})`)}`);
+      out.push(`   ${f.message}`);
+      out.push(`   ${c.cyan(isEn ? '↳ Fix:' : '↳ 修复建议:')} ${f.suggestion}`);
+      out.push('');
+    }
+    const summaryLine = isEn
+      ? `📊 Summary: ${
+          lintResult.errorCount > 0 ? c.red(`${lintResult.errorCount} critical error(s)`) : c.green('0 errors')
+        } | ${
+          lintResult.warningCount > 0 ? c.yellow(`${lintResult.warningCount} warning(s)`) : c.gray('0 warnings')
+        }`
+      : `📊 体检统计: ${
+          lintResult.errorCount > 0 ? c.red(`${lintResult.errorCount} 个高危错误 (Error)`) : c.green('0 错误')
+        } | ${
+          lintResult.warningCount > 0 ? c.yellow(`${lintResult.warningCount} 个警告 (Warning)`) : c.gray('0 警告')
+        }`;
+    out.push(summaryLine);
+    out.push(
+      lintResult.passed
+        ? c.green(
+            isEn
+              ? '✅ Verdict: Safe to ship (consider addressing warnings)'
+              : '✅ 结论: 允许上线（建议择机优化警告项）'
+          )
+        : c.red(
+            isEn
+              ? '❌ Verdict: Blocking safety/stability risks found — fix before deploying or sharing!'
+              : '❌ 结论: 检出阻断级安全/稳定性隐患，请修复后再上线或分享！'
+          )
+    );
+  }
+
+  if (sanitizeSummary) {
+    out.push(c.gray('─'.repeat(68)));
+    out.push(
+      c.green(
+        isEn
+          ? `🧼 Sanitized template saved -> ${sanitizeSummary.outputPath}\n` +
+              `   Redacted ${sanitizeSummary.stats.secretsRedacted} secret(s) | ${sanitizeSummary.stats.webhooksRedacted} private webhook(s) | ${sanitizeSummary.stats.piiRedacted} PII item(s) | ${sanitizeSummary.stats.credentialsScrubbed} credential ID(s)` +
+              (sanitizeSummary.stats.pinDataCleared ? ' | cleared pinData' : '')
+          : `🧼 一键脱敏成功 -> ${sanitizeSummary.outputPath}\n` +
+              `   已替换明文密钥 ${sanitizeSummary.stats.secretsRedacted} 处 | 私密 Webhook ${sanitizeSummary.stats.webhooksRedacted} 处 | 个人隐私 ${sanitizeSummary.stats.piiRedacted} 处 | 脱敏凭证 ID ${sanitizeSummary.stats.credentialsScrubbed} 处` +
+              (sanitizeSummary.stats.pinDataCleared ? ' | 已清空 pinData 测试残留' : '')
+      )
+    );
+  }
+
+  return out.join('\n');
+}
+
+module.exports = {
+  lintWorkflow,
+  sanitizeWorkflow,
+  isLikelyPlaintextSecretValue,
+  isN8nWorkflowObject,
+  scanDirectory,
+  formatLintReport,
+  formatDirectoryLintReport,
+  formatGithubAnnotations,
+};

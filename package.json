@@ -1,0 +1,51 @@
+{
+  "name": "n8n-xray",
+  "version": "2.0.0",
+  "description": "Zero-dependency X-Ray CLI & GitHub Action for n8n workflows: Semantic Diff, Secret/Loop/Ref Linter & Sanitizer, Offline Sandbox Firewall Replay, and Single-File Visual HTML Reports.",
+  "license": "MIT",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "bin": {
+    "n8n-xray": "./bin/n8n-xray.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "examples/",
+    "assets/",
+    "action.yml",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "n8n",
+    "n8n-xray",
+    "n8n-workflow",
+    "workflow-automation",
+    "semantic-diff",
+    "linter",
+    "secret-scanner",
+    "sanitizer",
+    "offline-replay",
+    "github-action",
+    "ai-agents",
+    "devops"
+  ],
+  "author": "zzgtylor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zzgtylor/n8n-xray.git"
+  },
+  "homepage": "https://github.com/zzgtylor/n8n-xray#readme",
+  "bugs": {
+    "url": "https://github.com/zzgtylor/n8n-xray/issues"
+  }
+}

@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Zero-Dependency Unit & CLI E2E Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x, 22.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Run zero-dependency test suite
+        run: npm test
+
+      - name: Smoke test CLI on 12-node example workflows (ZH & EN)
+        run: |
+          node ./bin/n8n-xray.js demo
+          node ./bin/n8n-xray.js demo --lang en
+          node ./bin/n8n-xray.js diff examples/workflow-v1.json examples/workflow-v2-clean.json
+          node ./bin/n8n-xray.js check examples/workflow-v2-clean.json
+          node ./bin/n8n-xray.js test examples/workflow-v2-clean.json --mock examples/mock-step10.json

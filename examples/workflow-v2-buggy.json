@@ -1,0 +1,282 @@
+{
+  "id": "wf-ai-news-autopost",
+  "name": "AI 资讯抓取与多渠道自动分发 (含隐患测试版)",
+  "active": true,
+  "createdAt": "2026-11-01T08:00:00.000Z",
+  "updatedAt": "2026-12-17T03:05:00.000Z",
+  "versionId": "v2-buggy-20261217",
+  "meta": {
+    "instanceId": "n8n-prod-seattle-01-private"
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Shanghai"
+  },
+  "pinData": {
+    "抓取资讯": [
+      {
+        "json": {
+          "title": "内部客户调试数据",
+          "contactPhone": "13812345678"
+        }
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "node-01",
+      "name": "定时触发",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [100, 240],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-02",
+      "name": "抓取资讯",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [340, 250],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.AI_NEWS_FEED_URL }}"
+      }
+    },
+    {
+      "id": "node-03",
+      "name": "清洗去重",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [540, 240],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const hits = $input.first().json.hits || [];\nreturn hits.slice(0, 3).map(h => ({ json: { title: h.title, slug: h.slug } }));"
+      }
+    },
+    {
+      "id": "node-04",
+      "name": "AI 摘要",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [760, 240],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "gpt-4o-mini",
+        "apiKey": "Bearer sk-proj-live-9f8e7d6c5b4a3210secretkey",
+        "prompt": "=请用两句话提炼这篇技术资讯的核心看点：标题《{{ $json.title }}》"
+      }
+    },
+    {
+      "id": "node-05",
+      "name": "AI 质量打分",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [980, 240],
+      "credentials": {
+        "openAiApi": {
+          "id": "cred-private-99182",
+          "name": "Personal OpenAI Prod Key"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "gpt-4o-mini",
+        "prompt": "=请对以下 AI 资讯打分（0~1 小数）并提取标签数组 tags：{{ $json.summary }}"
+      }
+    },
+    {
+      "id": "node-06",
+      "name": "IF 判断",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1200, 240],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-score-threshold",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 0.85,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-07",
+      "name": "生成文案",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [1440, 140],
+      "credentials": {
+        "openAiApi": {
+          "id": "cred-private-99182",
+          "name": "Personal OpenAI Prod Key"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "gpt-4o",
+        "prompt": "=请把以下高分 AI 资讯改写成吸引开发者的热点推文，观点犀利。内容摘要：{{ $json.summary }}"
+      }
+    },
+    {
+      "id": "node-08",
+      "name": "失败重试回环",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1440, 380],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "name": "retryReason",
+              "value": "auto_recheck_quality",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-09",
+      "name": "日志归档",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2360, 260],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "name": "archived",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-10",
+      "name": "格式化发帖报文",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 140],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\n// 凌晨3点崩溃 Bug：当上游快讯无标签返回 tags: null 时直接触发 TypeError!\nconst hashtags = item.tags.map(t => `#${t}`).join(' ');\n// 改名断链暗坑：节点2已改名为“抓取资讯”，此处仍引用旧名“抓新闻”\nconst sourceTitle = $node[\"抓新闻\"].json.title;\nconst sourceRef = $node[\"抓新闻\"].json.sourceRef;\n\nreturn [{\n  json: {\n    title: sourceTitle,\n    sourceRef,\n    tweetText: `${item.draft}\\n\\n📌 ${sourceTitle} (${sourceRef})\\n${hashtags}`\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-11",
+      "name": "发布到 X (Twitter)",
+      "type": "n8n-nodes-base.twitter",
+      "typeVersion": 2,
+      "position": [1910, 140],
+      "credentials": {
+        "twitterOAuth2Api": {
+          "id": "cred-twitter-private-771",
+          "name": "Official X Account"
+        }
+      },
+      "parameters": {
+        "resource": "tweet",
+        "operation": "create",
+        "text": "={{ $json.tweetText }}"
+      }
+    },
+    {
+      "id": "node-12",
+      "name": "推送客户群通知",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2140, 140],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CUSTOMER_GROUP_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer sk-proj-live-9f8e7d6c5b4a3210secretkey"
+            },
+            {
+              "name": "feishu_webhook_key",
+              "value": "feishu-bot-hook-9c8d7e6f5a4b3c2d1e0f"
+            },
+            {
+              "name": "wecom_webhook_key",
+              "value": "wecom-bot-key-781a92b344c566d788e9"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ msg_type: 'text', content: { text: '已发布快讯：' + $node[\"抓新闻\"].json.title } }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "定时触发": {
+      "main": [[{ "node": "抓取资讯", "type": "main", "index": 0 }]]
+    },
+    "抓取资讯": {
+      "main": [[{ "node": "清洗去重", "type": "main", "index": 0 }]]
+    },
+    "清洗去重": {
+      "main": [[{ "node": "AI 摘要", "type": "main", "index": 0 }]]
+    },
+    "AI 摘要": {
+      "main": [
+        [
+          { "node": "AI 质量打分", "type": "main", "index": 0 },
+          { "node": "失败重试回环", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI 质量打分": {
+      "main": [[{ "node": "IF 判断", "type": "main", "index": 0 }]]
+    },
+    "IF 判断": {
+      "main": [
+        [{ "node": "生成文案", "type": "main", "index": 0 }],
+        [{ "node": "日志归档", "type": "main", "index": 0 }]
+      ]
+    },
+    "失败重试回环": {
+      "main": [[{ "node": "AI 摘要", "type": "main", "index": 0 }]]
+    },
+    "生成文案": {
+      "main": [[{ "node": "格式化发帖报文", "type": "main", "index": 0 }]]
+    },
+    "格式化发帖报文": {
+      "main": [[{ "node": "发布到 X (Twitter)", "type": "main", "index": 0 }]]
+    },
+    "发布到 X (Twitter)": {
+      "main": [[{ "node": "推送客户群通知", "type": "main", "index": 0 }]]
+    },
+    "推送客户群通知": {
+      "main": [[{ "node": "日志归档", "type": "main", "index": 0 }]]
+    }
+  }
+}
