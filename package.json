@@ -6,7 +6,7 @@
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
   "bin": {
-    "n8n-xray": "./bin/n8n-xray.js"
+    "n8n-xray": "bin/n8n-xray.js"
   },
   "files": [
     "bin/",
