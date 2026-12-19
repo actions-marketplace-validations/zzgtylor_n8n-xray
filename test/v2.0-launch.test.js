@@ -64,7 +64,8 @@ test('v2.0 Brand #1: package.json, bin/n8n-xray.js, action.yml, and workflow tem
   const pkg = readJsonFile(path.join(ROOT_DIR, 'package.json'));
   assert.equal(pkg.name, 'n8n-xray');
   assert.match(pkg.version, /^2\.\d+\.\d+$/);
-  assert.equal(pkg.bin['n8n-xray'], './bin/n8n-xray.js');
+  // npm normalizes bin paths to the "bin/x.js" form on publish; accept both equivalent spellings.
+  assert.equal(path.posix.normalize(pkg.bin['n8n-xray']), 'bin/n8n-xray.js');
   assert.equal(pkg.types, './src/index.d.ts');
   assert.equal(pkg.dependencies, undefined, 'Must preserve 100% zero runtime dependencies');
   assert.ok(pkg.files.includes('examples/'), 'package.json files must bundle examples/ for npx n8n-xray demo');
