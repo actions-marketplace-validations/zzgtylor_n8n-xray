@@ -2,6 +2,20 @@
 
 All notable changes to **`n8n-xray`** are documented in this file.
 
+## [2.0.2] - 2026-12-19
+
+### Fixed (Real-World GitHub Action PR Comment Hardening)
+- **Clean Baseline Labels in PR Diff Comments (`src/prReport.js`, `src/cli.js`, `action.yml`, `src/index.d.ts`)**:
+  - Added `--old-label <text>` (`--old-label=<text>`) to `n8n-xray pr-report` (and `oldLabel?: string` to `generatePrReport`) so CI runners comparing against temporary `git show` snapshots display meaningful repository paths instead of raw `mktemp` paths (`/tmp/tmp.xxx`).
+  - Added system temporary-directory detection fallback (`isSystemTempPath`) covering `/tmp/`, `/var/folders/`, `/private/var/`, `/private/tmp/`, `C:\Users\...\AppData\Local\Temp\`, `/tmp/tmp.`, and `\Temp\` to suppress meaningless `vs <temp>` segments automatically.
+  - Updated `action.yml` (and `n8n-xray init` workflow template) to pass `--old-label "$old_repo_path"`. In `generatePrReport`, same-path updates (`oldLabel === newPath`) omit redundant `X vs X` and display `（对比 base 分支版本）` / `(compared with the base branch version)`, while `git mv` renames (`oldLabel !== newPath`) clearly display `vs \`<old_repo_path>\``.
+- **GitHub 65,536-Char PR Comment Limit Protection & Step Summary Backup (`src/prReport.js`, `src/cli.js`, `src/index.js`, `src/index.d.ts`, `action.yml`)**:
+  - Added `n8n-xray truncate-report <in.md> --max <chars> [--lang zh|en] [-o <out.md>]` CLI subcommand and exported `truncateReport(markdown, { max, maxBytes, lang })` programmatic API.
+  - Truncates oversized multi-workflow PR reports strictly on whole-line boundaries, auto-closes unclosed fenced code blocks (such as ```` ```mermaid ````), preserves whole Markdown table rows without leaving broken half-headers, and appends a bilingual remediation notice.
+  - Updated `action.yml` to cap PR comment files at `60000` chars/bytes, archive the complete untruncated report to `${REPORT_FILE%.md}.full.md` (and Action logs), and publish the full report to `GITHUB_STEP_SUMMARY` (line-truncated safely at `900000` bytes if exceeding GitHub's 1 MiB step summary limit).
+
+---
+
 ## [2.0.1] - 2026-12-19
 
 ### Fixed (Real-World 30-Workflow Stress-Test Hardening)

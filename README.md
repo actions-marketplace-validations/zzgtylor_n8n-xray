@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.1) — 给黑盒 n8n 工作流拍 X 光
+# 🩻 `n8n-xray` (v2.0.2) — 给黑盒 n8n 工作流拍 X 光
 
 **简体中文** | **[English](./README.en.md)**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.1" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.2" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -137,7 +137,7 @@ npx n8n-xray init
 
 自动为你完成两道防线配置：
 1. **本地 Git Pre-commit 防泄密钩子 (`.git/hooks/pre-commit`)**：幂等写入标记区块（**100% 保留你原有的其他 pre-commit 脚本不覆盖**），每次 `git commit` 自动对暂存区新增/修改的 n8n 工作流执行 `n8n-xray check`，一旦检出明文密钥、断链或死循环当场阻断提交！
-2. **云端 GitHub Action PR 守门员 (`.github/workflows/n8n-xray.yml`)**：每次提 PR 修改工作流时，自动向 PR 评论区贴出 **门禁结论 + 人话语义 Diff + Mermaid 变更拓扑图 + 安全体检表**，并在 Files Changed 打上 `::error` 行级注解（也可直接使用本仓库内置的 Composite Action `action.yml`，参考 [`examples/github-workflow-n8n-xray.yml`](./examples/github-workflow-n8n-xray.yml)）。
+2. **云端 GitHub Action PR 守门员 (`.github/workflows/n8n-xray.yml`)**：每次提 PR 修改工作流时，自动向 PR 评论区贴出 **门禁结论 + 人话语义 Diff + Mermaid 变更拓扑图 + 安全体检表**，并在 Files Changed 打上 `::error` 行级注解（也可直接使用本仓库内置的 Composite Action `action.yml`，参考 [`examples/github-workflow-n8n-xray.yml`](./examples/github-workflow-n8n-xray.yml)）。评论过长会自动截断（按整行安全截断并自动闭合 Mermaid 代码块），完整报告见 Actions 运行摘要（Step Summary）或运行日志。
 
 ---
 

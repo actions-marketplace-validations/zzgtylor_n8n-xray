@@ -12,7 +12,7 @@ const {
   formatGithubAnnotations,
 } = require('./lint');
 const { replayWorkflow, replayWorkflowAsync, extractMockFromExecution, formatReplayReport } = require('./replay');
-const { generatePrReport } = require('./prReport');
+const { generatePrReport, truncateReport } = require('./prReport');
 const { runDemo, formatDemoReport } = require('./demo');
 const { initRepository, formatInitReport } = require('./init');
 const {
@@ -45,6 +45,7 @@ module.exports = {
   extractMockFromExecution,
   formatReplayReport,
   generatePrReport,
+  truncateReport,
   runDemo,
   formatDemoReport,
   initRepository,

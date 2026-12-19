@@ -269,10 +269,18 @@ export interface PrReportOptions {
   newWf: N8nWorkflow;
   newOnly?: boolean;
   oldPath?: string;
+  /** Optional display label overriding `oldPath` in report output (does not affect file reading). */
+  oldLabel?: string;
   newPath?: string;
   strict?: boolean;
   lang?: XrayLang;
   format?: 'markdown' | 'html' | 'json';
+}
+
+export interface TruncateReportOptions {
+  max?: number;
+  maxBytes?: number;
+  lang?: XrayLang;
 }
 
 export interface PrReportResult {
@@ -388,6 +396,7 @@ export function extractMockFromExecution(sourceJson: Record<string, unknown>, op
 export function formatReplayReport(result: ReplayResult, options?: FormatReplayOptions): string;
 
 export function generatePrReport(options: PrReportOptions): PrReportResult;
+export function truncateReport(markdown: string, options?: TruncateReportOptions): string;
 
 export function runDemo(options?: { lang?: XrayLang }): DemoData;
 export function formatDemoReport(

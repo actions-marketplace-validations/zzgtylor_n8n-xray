@@ -86,7 +86,7 @@ runs:
           tmp_md=$(mktemp)
 
           if [ "$status" != "A" ] && [ -n "$BASE_REF" ] && git show "$BASE_REF:$old_repo_path" > "$tmp_old" 2>/dev/null; then
-            if ! node "$CLI" pr-report "$tmp_old" "$new_file" "${EXTRA_ARGS[@]}" --out "$tmp_md" --github-annotations; then
+            if ! node "$CLI" pr-report "$tmp_old" "$new_file" --old-label "$old_repo_path" "${EXTRA_ARGS[@]}" --out "$tmp_md" --github-annotations; then
               OVERALL_EXIT=1
             fi
           else
@@ -123,6 +123,25 @@ runs:
           else
             echo "✅ 本次变更未涉及 \`$INPUT_DIR\` 下的 n8n 工作流 JSON 文件。" >> "$REPORT_FILE"
           fi
+        fi
+
+        FULL_REPORT_FILE="${REPORT_FILE%.md}.full.md"
+        REPORT_BYTES=$(wc -c < "$REPORT_FILE" | tr -d '[:space:]')
+        if [ "$REPORT_BYTES" -gt 60000 ]; then
+          cp "$REPORT_FILE" "$FULL_REPORT_FILE"
+          cat "$FULL_REPORT_FILE"
+          node "$CLI" truncate-report "$FULL_REPORT_FILE" --max 60000 --max-bytes 60000 --lang "$LANG_VAL" -o "$REPORT_FILE" >/dev/null
+        fi
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          SUMMARY_SRC="$REPORT_FILE"
+          if [ -f "$FULL_REPORT_FILE" ]; then
+            SUMMARY_SRC="$FULL_REPORT_FILE"
+          fi
+          TMP_SUMMARY=$(mktemp)
+          node "$CLI" truncate-report "$SUMMARY_SRC" --max 900000 --max-bytes 900000 --lang "$LANG_VAL" -o "$TMP_SUMMARY" >/dev/null
+          cat "$TMP_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$TMP_SUMMARY"
         fi
 
         echo "report_path=$REPORT_FILE" >> "$GITHUB_OUTPUT"

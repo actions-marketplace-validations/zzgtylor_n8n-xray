@@ -14,7 +14,7 @@ const {
   formatGithubAnnotations,
 } = require('./lint');
 const { replayWorkflow, extractMockFromExecution, formatReplayReport } = require('./replay');
-const { generatePrReport } = require('./prReport');
+const { generatePrReport, truncateReport } = require('./prReport');
 const { runDemo, formatDemoReport } = require('./demo');
 const { initRepository, formatInitReport } = require('./init');
 
@@ -36,6 +36,7 @@ Commands:
   extract-mock <exec.json> --node <name>     Extract portable local replay mock from failed Execution JSON or pinData
   pr-report <old.json> <new.json>            Generate GitHub Pull Request Gatekeeper Markdown/HTML report (non-zero on errors)
   pr-report --new-only <new.json>            Generate PR Gatekeeper report for a newly added workflow file
+  truncate-report <in.md> --max <chars>      Safely truncate oversized PR Markdown report on whole lines & close code fences
   init [--dir <repo>] [--workflows <dir>]    Install idempotent Git pre-commit guard hook & GitHub Action PR Gatekeeper
 
 Options:
@@ -49,6 +50,8 @@ Options:
   --strict                                   Treat warnings as blocking failures (exit code 1)
   --github-annotations                       Emit GitHub Actions ::error / ::warning annotations to stdout
   --new-only                                 Single-file new-workflow mode for pr-report
+  --old-label <text>                         Override old-version display path/label in pr-report (does not affect file read)
+  --max <chars>                              Maximum character count for truncate-report (default: 60000)
   --dir <repoDir>                            Target repository root for init (default: current directory)
   --workflows <dir>                          Workflow directory glob for init CI template (default: workflows)
   --hooks-only / --ci-only / --force         Control init pre-commit hook vs GitHub Action file generation
@@ -81,6 +84,7 @@ Quick Examples:
   extract-mock <exec.json> --node <节点名>   从失败 Execution JSON 或 pinData 提取本地回放假数据包
   pr-report <old.json> <new.json>            生成 GitHub Pull Request 门禁体检评论 (发现高危隐患返回非 0)
   pr-report --new-only <new.json>            针对新增工作流单文件生成 PR 门禁体检报告
+  truncate-report <in.md> --max <chars>      按行安全截断超长 PR 评论报告（自动闭合代码块、保持完整表格行）
   init [--dir <repo>] [--workflows <dir>]    一键安装 Git pre-commit 防泄密钩子与 GitHub Action 自动体检流水线
 
 常用选项:
@@ -94,6 +98,8 @@ Quick Examples:
   --strict                                   严格模式：存在 Warning 警告也返回退出码 1
   --github-annotations                       向 stdout 输出 GitHub Actions ::error / ::warning 行级注解
   --new-only                                 pr-report 单文件新增工作流模式
+  --old-label <text>                         覆盖 pr-report 中显示的旧版本路径/名称（仅影响展示，不影响读取文件）
+  --max <chars>                              truncate-report 最大字符上限 (默认: 60000)
   --dir <repoDir>                            init 目标仓库根目录 (默认当前目录)
   --workflows <dir>                          init 监控的工作流子目录名 (默认: workflows)
   --hooks-only / --ci-only / --force         init 仅装钩子 / 仅生成 CI / 强制覆盖已有 workflow 文件
@@ -138,6 +144,9 @@ function parseCliArgs(argv) {
     strict: false,
     githubAnnotations: false,
     newOnly: false,
+    oldLabel: null,
+    max: null,
+    maxBytes: null,
     dir: null,
     workflows: 'workflows',
     hooksOnly: false,
@@ -208,6 +217,27 @@ function parseCliArgs(argv) {
       flags.node = argv[++i] || null;
     } else if (arg.startsWith('--node=')) {
       flags.node = arg.slice('--node='.length);
+    } else if (arg === '--old-label') {
+      if (i + 1 >= argv.length) {
+        throw new Error(isEn ? 'Missing value for --old-label' : '--old-label 缺少参数值');
+      }
+      flags.oldLabel = argv[++i];
+    } else if (arg.startsWith('--old-label=')) {
+      flags.oldLabel = arg.slice('--old-label='.length);
+    } else if (arg === '--max') {
+      if (i + 1 >= argv.length) {
+        throw new Error(isEn ? 'Missing value for --max' : '--max 缺少参数值');
+      }
+      flags.max = argv[++i];
+    } else if (arg.startsWith('--max=')) {
+      flags.max = arg.slice('--max='.length);
+    } else if (arg === '--max-bytes') {
+      if (i + 1 >= argv.length) {
+        throw new Error(isEn ? 'Missing value for --max-bytes' : '--max-bytes 缺少参数值');
+      }
+      flags.maxBytes = argv[++i];
+    } else if (arg.startsWith('--max-bytes=')) {
+      flags.maxBytes = arg.slice('--max-bytes='.length);
     } else if (arg === '-o' || arg === '--out') {
       flags.out = argv[++i] || null;
     } else if (arg.startsWith('--out=')) {
@@ -519,6 +549,7 @@ function runCli(argv = process.argv.slice(2), io = { stdout: console.log, stderr
           newWf,
           newOnly: flags.newOnly,
           oldPath,
+          oldLabel: flags.oldLabel ?? '',
           newPath,
           strict: flags.strict,
           lang,
@@ -543,6 +574,37 @@ function runCli(argv = process.argv.slice(2), io = { stdout: console.log, stderr
         }
 
         return report.passed ? 0 : 1;
+      }
+
+      case 'truncate-report': {
+        if (args.length < 1) {
+          throw new Error(
+            isEn
+              ? 'Usage: n8n-xray truncate-report <in.md> --max <chars> [--lang zh|en] [-o <out.md>]'
+              : '用法: n8n-xray truncate-report <in.md> --max <chars> [--lang zh|en] [-o <out.md>]'
+          );
+        }
+        const inPath = path.resolve(args[0]);
+        if (!fs.existsSync(inPath)) {
+          throw new Error(
+            isEn ? `File does not exist: ${args[0]}` : `文件不存在: ${args[0]}`
+          );
+        }
+        const rawMd = fs.readFileSync(inPath, 'utf8');
+        const maxChars = flags.max !== null ? Number(flags.max) : 60000;
+        const maxBytes = flags.maxBytes !== null ? Number(flags.maxBytes) : undefined;
+        const truncated = truncateReport(rawMd, {
+          max: maxChars,
+          maxBytes,
+          lang,
+        });
+        if (flags.out) {
+          const resolvedOut = path.resolve(flags.out);
+          fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+          fs.writeFileSync(resolvedOut, truncated, 'utf8');
+        }
+        io.stdout(truncated);
+        return 0;
       }
 
       case 'init': {

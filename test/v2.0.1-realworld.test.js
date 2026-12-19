@@ -569,12 +569,17 @@ test('v2.0.1 #14 (Replay mockResponses): providing mockResponses for intercepted
   assert.deepEqual(res.outputs['Extract First Idea'], [{ idea: 'Zero-Token Firewall Mock' }]);
 });
 
-test('v2.0.1 #15 (Release & Docs): package.json is 2.0.1, CHANGELOG has [2.0.1], and READMEs document mockResponses', () => {
+test('v2.0.1 #15 (Release & Docs): CLI version matches package.json, CHANGELOG has current & [2.0.1], and READMEs document mockResponses', () => {
   const pkg = readJsonFile(path.join(ROOT_DIR, 'package.json'));
-  assert.equal(pkg.version, '2.0.1');
+  const { runCli } = require('../src/cli');
+  const verOut = [];
+  const code = runCli(['--version'], { stdout: (m) => verOut.push(m), stderr: () => {} });
+  assert.equal(code, 0);
+  assert.equal(verOut.join('').trim(), pkg.version);
 
   const changelog = fs.readFileSync(path.join(ROOT_DIR, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## \[2\.0\.1\]/);
+  assert.ok(changelog.includes(`## [${pkg.version}]`), `CHANGELOG.md must contain ## [${pkg.version}]`);
 
   const readmeZh = fs.readFileSync(path.join(ROOT_DIR, 'README.md'), 'utf8');
   const readmeEn = fs.readFileSync(path.join(ROOT_DIR, 'README.en.md'), 'utf8');

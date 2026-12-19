@@ -12,6 +12,195 @@ function buildSingleWorkflowMermaid(workflow, lang) {
   return diffWorkflows(emptyOld, { ...workflow, nodes }, { lang }).mermaid;
 }
 
+function isSystemTempPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const s = filePath.trim();
+  if (!s) return false;
+  if (/^\/(?:tmp|var\/folders|private\/var|private\/tmp)(?:\/|$)/i.test(s)) return true;
+  if (/\/tmp\/tmp\./i.test(s)) return true;
+  if (/^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\Temp(?:\\|$)/i.test(s)) return true;
+  if (/\\Temp\\/i.test(s)) return true;
+  if (/\/AppData\/Local\/Temp(?:\/|$)/i.test(s)) return true;
+  return false;
+}
+
+function buildTruncationNotice(lang) {
+  return resolveLang(lang) === 'en'
+    ? "> ⚠️ Report truncated because it exceeds GitHub's comment size limit. See the Action run logs for full results, or run `npx n8n-xray check <dir>` locally."
+    : '> ⚠️ 报告过长已被截断。完整结果请查看本次 Action 运行日志，或在本地运行 `npx n8n-xray check <dir>`。';
+}
+
+function isMarkdownTableRow(line) {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function isMarkdownTableSeparator(line) {
+  return /^\s*\|[\s:-]+(?:\|[\s:-]+)+\|?\s*$/.test(line);
+}
+
+function advanceFenceState(line, inFence, fenceTicks) {
+  const match = /^\s*(`{3,})(.*)$/.exec(line);
+  if (!match) return { inFence, fenceTicks };
+  const ticks = match[1];
+  const rest = match[2];
+  if (!inFence) {
+    if (!rest.includes('`')) {
+      return { inFence: true, fenceTicks: ticks };
+    }
+    return { inFence: false, fenceTicks: '' };
+  }
+  if (ticks.length >= fenceTicks.length && /^\s*$/.test(rest)) {
+    return { inFence: false, fenceTicks: '' };
+  }
+  return { inFence, fenceTicks };
+}
+
+/**
+ * Truncates a Markdown report on whole-line boundaries so it never exceeds `max` characters
+ * (and optional `maxBytes` UTF-8 bytes), auto-closing unclosed fenced code blocks (such as
+ * ```mermaid) and avoiding mid-row or broken header-only Markdown tables.
+ */
+function truncateReport(markdown, { max = 60000, maxBytes, lang } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const isEn = resolvedLang === 'en';
+  const raw = typeof markdown === 'string' ? markdown : String(markdown ?? '');
+
+  let charLimit = null;
+  if (max !== undefined && max !== null) {
+    charLimit = Number(max);
+    if (!Number.isFinite(charLimit) || charLimit <= 0) {
+      throw new Error(
+        isEn
+          ? `Invalid max length "${max}": expected a positive integer`
+          : `无效的最大长度参数 "${max}"：需为正整数`
+      );
+    }
+    charLimit = Math.floor(charLimit);
+  }
+
+  let byteLimit = null;
+  if (maxBytes !== undefined && maxBytes !== null) {
+    byteLimit = Number(maxBytes);
+    if (!Number.isFinite(byteLimit) || byteLimit <= 0) {
+      throw new Error(
+        isEn
+          ? `Invalid maxBytes length "${maxBytes}": expected a positive integer`
+          : `无效的最大字节数参数 "${maxBytes}"：需为正整数`
+      );
+    }
+    byteLimit = Math.floor(byteLimit);
+  }
+
+  const fitsLimits = (str) => {
+    if (charLimit !== null && str.length > charLimit) return false;
+    if (byteLimit !== null && Buffer.byteLength(str, 'utf8') > byteLimit) return false;
+    return true;
+  };
+
+  if (fitsLimits(raw)) {
+    return raw;
+  }
+
+  const notice = buildTruncationNotice(resolvedLang);
+  const noticeChars = notice.length;
+  const noticeBytes = Buffer.byteLength(notice, 'utf8');
+
+  if (!fitsLimits(notice)) {
+    let out = '';
+    for (const cp of notice) {
+      const next = out + cp;
+      if (!fitsLimits(next)) break;
+      out = next;
+    }
+    return out;
+  }
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  let inFence = false;
+  let fenceTicks = '';
+  let bodyChars = 0;
+  let bodyBytes = 0;
+
+  let bestCount = 0;
+  let bestInFence = false;
+  let bestFenceTicks = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i > 0) {
+      bodyChars += 1;
+      bodyBytes += 1;
+    }
+    bodyChars += line.length;
+    bodyBytes += Buffer.byteLength(line, 'utf8');
+
+    const nextFence = advanceFenceState(line, inFence, fenceTicks);
+    inFence = nextFence.inFence;
+    fenceTicks = nextFence.fenceTicks;
+
+    const closeLen = inFence ? 1 + fenceTicks.length : 0;
+    const suffixChars = closeLen + 2 + noticeChars;
+    const suffixBytes = closeLen + 2 + noticeBytes;
+
+    const okChars = charLimit === null || bodyChars + suffixChars <= charLimit;
+    const okBytes = byteLimit === null || bodyBytes + suffixBytes <= byteLimit;
+
+    if (okChars && okBytes) {
+      bestCount = i + 1;
+      bestInFence = inFence;
+      bestFenceTicks = fenceTicks;
+    } else {
+      const minFutureChars = bodyChars + 2 + noticeChars;
+      const minFutureBytes = bodyBytes + 2 + noticeBytes;
+      if (
+        (charLimit !== null && minFutureChars > charLimit) ||
+        (byteLimit !== null && minFutureBytes > byteLimit)
+      ) {
+        break;
+      }
+    }
+  }
+
+  if (bestCount === 0) {
+    return notice;
+  }
+
+  const kept = lines.slice(0, bestCount);
+
+  if (!bestInFence) {
+    if (
+      kept.length >= 3 &&
+      isMarkdownTableSeparator(kept[kept.length - 1]) &&
+      isMarkdownTableRow(kept[kept.length - 2]) &&
+      !isMarkdownTableRow(kept[kept.length - 3])
+    ) {
+      kept.pop();
+      kept.pop();
+    } else if (
+      kept.length >= 2 &&
+      isMarkdownTableRow(kept[kept.length - 1]) &&
+      !isMarkdownTableRow(kept[kept.length - 2])
+    ) {
+      kept.pop();
+    }
+
+    while (kept.length > 0 && kept[kept.length - 1].trim() === '') {
+      kept.pop();
+    }
+  }
+
+  if (kept.length === 0) {
+    return notice;
+  }
+
+  let result = kept.join('\n');
+  if (bestInFence) {
+    result += `\n${bestFenceTicks}`;
+  }
+  result += `\n\n${notice}`;
+  return result;
+}
+
 /**
  * Generates a complete GitHub Pull Request Gatekeeper report (Markdown + optional HTML).
  */
@@ -20,6 +209,7 @@ function generatePrReport({
   newWf,
   newOnly = false,
   oldPath = '',
+  oldLabel = '',
   newPath = '',
   strict = false,
   lang,
@@ -66,14 +256,29 @@ function generatePrReport({
   md.push('');
 
   if (newPath) {
+    const hasExplicitLabel = typeof oldLabel === 'string' && oldLabel.trim() !== '';
+    const candidateOld = hasExplicitLabel
+      ? oldLabel.trim()
+      : typeof oldPath === 'string'
+      ? oldPath.trim()
+      : '';
+    const cleanNew = String(newPath).trim();
+
+    let pathDisplay;
+    if (newOnly || !candidateOld || isSystemTempPath(candidateOld)) {
+      pathDisplay = `(\`${newPath}\`)`;
+    } else if (candidateOld === cleanNew) {
+      pathDisplay = isEn
+        ? `(\`${newPath}\`) (compared with the base branch version)`
+        : `(\`${newPath}\`)（对比 base 分支版本）`;
+    } else {
+      pathDisplay = `(\`${newPath}\` vs \`${candidateOld}\`)`;
+    }
+
     md.push(
       isEn
-        ? `**Target Workflow**: \`${lintResult.workflowName}\` (\`${newPath}\`${
-            oldPath && !newOnly ? ` vs \`${oldPath}\`` : ''
-          }) · **Executable Nodes**: ${lintResult.nodeCount}`
-        : `**目标工作流**：\`${lintResult.workflowName}\` (\`${newPath}\`${
-            oldPath && !newOnly ? ` vs \`${oldPath}\`` : ''
-          }) · **节点总数**：${lintResult.nodeCount}`
+        ? `**Target Workflow**: \`${lintResult.workflowName}\` ${pathDisplay} · **Executable Nodes**: ${lintResult.nodeCount}`
+        : `**目标工作流**：\`${lintResult.workflowName}\` ${pathDisplay} · **节点总数**：${lintResult.nodeCount}`
     );
     md.push('');
   }
@@ -237,4 +442,5 @@ function generatePrReport({
 
 module.exports = {
   generatePrReport,
+  truncateReport,
 };

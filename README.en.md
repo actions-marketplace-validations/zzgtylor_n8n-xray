@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.1) — X-Ray Vision for Black-Box n8n Workflows
+# 🩻 `n8n-xray` (v2.0.2) — X-Ray Vision for Black-Box n8n Workflows
 
 **[简体中文](./README.md)** | **English**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.1" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.2" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -134,7 +134,7 @@ npx n8n-xray init --lang en
 ```
 
 1. **Idempotent Git Pre-commit Hook (`.git/hooks/pre-commit`)**: Appends/updates a fenced `# >>> n8n-xray pre-commit >>>` block (**preserving any existing pre-commit hooks untouched**) that inspects staged n8n workflow JSONs before every commit and blocks leaked secrets, broken refs, or infinite loops locally.
-2. **GitHub Action PR Gatekeeper (`.github/workflows/n8n-xray.yml`)**: Automatically posts a rich PR comment with the gatekeeper verdict, semantic diff summary, Mermaid flowchart, and security matrix while emitting `::error` line annotations on `Files Changed` (or use our bundled Composite Action `action.yml`; see [`examples/github-workflow-n8n-xray.yml`](./examples/github-workflow-n8n-xray.yml)).
+2. **GitHub Action PR Gatekeeper (`.github/workflows/n8n-xray.yml`)**: Automatically posts a rich PR comment with the gatekeeper verdict, semantic diff summary, Mermaid flowchart, and security matrix while emitting `::error` line annotations on `Files Changed` (or use our bundled Composite Action `action.yml`; see [`examples/github-workflow-n8n-xray.yml`](./examples/github-workflow-n8n-xray.yml)). Oversized PR comments are automatically truncated on clean line and code-fence boundaries—see the GitHub Actions Step Summary (or run logs) for the full report.
 
 ---
 

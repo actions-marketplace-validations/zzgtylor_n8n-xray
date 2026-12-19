@@ -101,7 +101,7 @@ jobs:
               TMP_OLD=$(mktemp)
               TMP_MD=$(mktemp)
               if [ "$STATUS" != "A" ] && git show "$BASE_SHA:$OLD_F" > "$TMP_OLD" 2>/dev/null; then
-                npx --yes n8n-xray pr-report "$TMP_OLD" "$NEW_F" --lang ${langFlag} --out "$TMP_MD" --github-annotations || EXIT_CODE=1
+                npx --yes n8n-xray pr-report "$TMP_OLD" "$NEW_F" --old-label "$OLD_F" --lang ${langFlag} --out "$TMP_MD" --github-annotations || EXIT_CODE=1
               else
                 npx --yes n8n-xray pr-report --new-only "$NEW_F" --lang ${langFlag} --out "$TMP_MD" --github-annotations || EXIT_CODE=1
               fi
