@@ -60,10 +60,10 @@ function assertWellFormedXmlSvg(svgSource, label = 'svg') {
 // 1. Brand Switch & Package Metadata Verification
 // ---------------------------------------------------------------------------
 
-test('v2.0 Brand #1: package.json, bin/n8n-xray.js, action.yml, and workflow templates are 100% unified under n8n-xray v2.0.0', () => {
+test('v2.0 Brand #1: package.json, bin/n8n-xray.js, action.yml, and workflow templates are 100% unified under n8n-xray', () => {
   const pkg = readJsonFile(path.join(ROOT_DIR, 'package.json'));
   assert.equal(pkg.name, 'n8n-xray');
-  assert.equal(pkg.version, '2.0.0');
+  assert.match(pkg.version, /^2\.\d+\.\d+$/);
   assert.equal(pkg.bin['n8n-xray'], './bin/n8n-xray.js');
   assert.equal(pkg.types, './src/index.d.ts');
   assert.equal(pkg.dependencies, undefined, 'Must preserve 100% zero runtime dependencies');
@@ -91,6 +91,7 @@ test('v2.0 Brand #1: package.json, bin/n8n-xray.js, action.yml, and workflow tem
 // ---------------------------------------------------------------------------
 
 test('v2.0 Demo #2: `n8n-xray demo` (Chinese default) runs 3-act showcase and exits with code 0', () => {
+  const pkg = readJsonFile(path.join(ROOT_DIR, 'package.json'));
   const logs = [];
   const code = runCli(['demo', '--no-color'], {
     stdout: (m) => logs.push(m),
@@ -99,7 +100,7 @@ test('v2.0 Demo #2: `n8n-xray demo` (Chinese default) runs 3-act showcase and ex
   const output = logs.join('\n');
 
   assert.equal(code, 0);
-  assert.match(output, /n8n-xray v2\.0\.0/);
+  assert.ok(output.includes(`n8n-xray v${pkg.version}`), `Expected demo banner to include v${pkg.version}`);
   assert.match(output, /第一幕/);
   assert.match(output, /过滤 7 处/);
   assert.match(output, /2 处核心修改/);

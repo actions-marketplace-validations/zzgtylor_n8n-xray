@@ -1126,6 +1126,13 @@ function renderReplaySectionBody(replayResult, { workflow, lang = 'zh', idPrefix
         replayResult.error.message
       )}</code></p>
         ${
+          replayResult.error.hint
+            ? `<div class="overview-banner" style="border-left-color:#f59e0b;margin-top:10px">💡 ${escapeHtml(
+                replayResult.error.hint
+              )}</div>`
+            : ''
+        }
+        ${
           replayResult.error.inputSnapshot
             ? `<pre class="code-block">${escapeHtml(JSON.stringify(replayResult.error.inputSnapshot, null, 2))}</pre>`
             : ''

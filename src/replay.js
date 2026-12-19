@@ -989,6 +989,38 @@ function prepareReplaySession(workflow, mockPack = {}, options = {}) {
   };
 }
 
+function buildInterceptedUpstreamHint({ items, nodeName, graph, interceptedSideEffects, mockPack, isEn }) {
+  if (!Array.isArray(items) || items.length === 0) return undefined;
+  const interceptedItem = items.find(
+    (it) => it && it.json && typeof it.json === 'object' && it.json._interceptedByDoctor === true
+  );
+  if (!interceptedItem) return undefined;
+
+  let upstreamName =
+    typeof interceptedItem.json._node === 'string' && interceptedItem.json._node.trim()
+      ? interceptedItem.json._node.trim()
+      : null;
+
+  if (!upstreamName) {
+    const incoming = graph?.mainIncoming?.get(nodeName) || [];
+    const interceptedNames = new Set((interceptedSideEffects || []).map((s) => s.nodeName));
+    const matchedEdge = incoming.find(
+      (e) => interceptedNames.has(e.from) && !(mockPack?.mockResponses && mockPack.mockResponses[e.from] !== undefined)
+    );
+    if (matchedEdge) {
+      upstreamName = matchedEdge.from;
+    } else if (Array.isArray(interceptedSideEffects) && interceptedSideEffects.length > 0) {
+      upstreamName = interceptedSideEffects[interceptedSideEffects.length - 1].nodeName;
+    } else {
+      upstreamName = isEn ? 'unknown' : '未知节点';
+    }
+  }
+
+  return isEn
+    ? `Hint: upstream node [${upstreamName}] was intercepted by the firewall and no mockResponses entry was provided, so downstream nodes received an echo of the request instead of a real response. Add a "mockResponses" entry for "${upstreamName}" in your mock.json.`
+    : `提示：上游节点 [${upstreamName}] 被防火墙拦截且未提供 mockResponses，下游收到的是请求回显而非真实响应。请在 mock.json 的 "mockResponses" 里为 "${upstreamName}" 提供模拟响应。`;
+}
+
 function finalizeReplayResult({
   workflow,
   fromNode,
@@ -1274,6 +1306,16 @@ function replayWorkflow(workflow, mockPack = {}, options = {}) {
         continue;
       }
 
+      const effectiveCrashItems =
+        isMerge && mergePortMap ? Array.from(mergePortMap.values()).flat() : items || [];
+      const hint = buildInterceptedUpstreamHint({
+        items: effectiveCrashItems,
+        nodeName: node.name,
+        graph,
+        interceptedSideEffects,
+        mockPack,
+        isEn,
+      });
       const stackLines = String(err.stack || '')
         .split('\n')
         .slice(0, 4)
@@ -1282,8 +1324,9 @@ function replayWorkflow(workflow, mockPack = {}, options = {}) {
         nodeName: node.name,
         nodeType: node.type,
         message: err.message,
+        ...(hint ? { hint } : {}),
         stack: stackLines.join('\n'),
-        inputSnapshot: (items || []).slice(0, 2).map((i) => i.json),
+        inputSnapshot: effectiveCrashItems.slice(0, 2).map((i) => i.json),
       };
       break;
     }
@@ -1538,6 +1581,16 @@ async function replayWorkflowAsync(workflow, mockPack = {}, options = {}) {
         continue;
       }
 
+      const effectiveCrashItems =
+        isMerge && mergePortMap ? Array.from(mergePortMap.values()).flat() : items || [];
+      const hint = buildInterceptedUpstreamHint({
+        items: effectiveCrashItems,
+        nodeName: node.name,
+        graph,
+        interceptedSideEffects,
+        mockPack,
+        isEn,
+      });
       const stackLines = String(err.stack || '')
         .split('\n')
         .slice(0, 4)
@@ -1546,8 +1599,9 @@ async function replayWorkflowAsync(workflow, mockPack = {}, options = {}) {
         nodeName: node.name,
         nodeType: node.type,
         message: err.message,
+        ...(hint ? { hint } : {}),
         stack: stackLines.join('\n'),
-        inputSnapshot: (items || []).slice(0, 2).map((i) => i.json),
+        inputSnapshot: effectiveCrashItems.slice(0, 2).map((i) => i.json),
       };
       break;
     }
@@ -1783,6 +1837,9 @@ function formatReplayReport(result, { format = 'text', color, lang, workflow } =
       md.push('');
       md.push(`- **${isEn ? 'Failed Node' : '报错节点'}**: \`${result.error.nodeName}\` (\`${result.error.nodeType || ''}\`)`);
       md.push(`- **${isEn ? 'Exception' : '异常原因'}**: \`${result.error.message}\``);
+      if (result.error.hint) {
+        md.push(`- 💡 **${result.error.hint}**`);
+      }
       if (result.error.inputSnapshot) {
         md.push(isEn ? '- **Input Snapshot**:' : '- **输入数据快照**：');
         md.push('```json');
@@ -1878,6 +1935,9 @@ function formatReplayReport(result, { format = 'text', color, lang, workflow } =
       )
     );
     out.push(c.red(`   ${isEn ? 'Reason' : '原因'}: ${result.error.message}`));
+    if (result.error.hint) {
+      out.push(c.yellow(`   💡 ${result.error.hint}`));
+    }
     if (result.error.stack) {
       out.push(c.gray(`   ${isEn ? 'Stack' : '堆栈'}: ${result.error.stack.split('\n').join('\n         ')}`));
     }

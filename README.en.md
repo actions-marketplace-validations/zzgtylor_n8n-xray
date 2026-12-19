@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.0) — X-Ray Vision for Black-Box n8n Workflows
+# 🩻 `n8n-xray` (v2.0.1) — X-Ray Vision for Black-Box n8n Workflows
 
 **[简体中文](./README.md)** | **English**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.0" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.1" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -107,6 +107,20 @@ npx n8n-xray test examples/workflow-v2-buggy.json --mock examples/mock-step10.js
 
 # 3. Verify the fixed workflow from Step 10 (skips 7 upstream LLM steps, blocks real X & webhook calls, Exit Code: 0)
 npx n8n-xray test examples/workflow-v2-clean.json --mock examples/mock-step10.json --lang en
+```
+
+**💡 Mocking Mid-Pipeline LLM / HTTP Nodes with `mockResponses`**: During offline replay, all outbound HTTP and AI/LLM nodes are automatically blocked by the firewall. When a blocked node sits **mid-pipeline** and downstream nodes parse its API response (e.g. `$json.output[0].Idea` or `choices[0].message.content`), supply a `"mockResponses"` entry in your `mock.json` so downstream nodes receive a simulated payload instead of the echoed request:
+
+```json
+{
+  "fromNode": "Generate Ideas",
+  "inputItems": [{ "topic": "n8n workflow reliability" }],
+  "mockResponses": {
+    "Generate Ideas": [
+      { "output": [{ "Idea": "0-Token offline sandbox replay" }] }
+    ]
+  }
+}
 ```
 
 ---

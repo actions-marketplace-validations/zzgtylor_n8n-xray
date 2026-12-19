@@ -1,6 +1,6 @@
 {
   "name": "n8n-xray",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Zero-dependency X-Ray CLI & GitHub Action for n8n workflows: Semantic Diff, Secret/Loop/Ref Linter & Sanitizer, Offline Sandbox Firewall Replay, and Single-File Visual HTML Reports.",
   "license": "MIT",
   "main": "./src/index.js",

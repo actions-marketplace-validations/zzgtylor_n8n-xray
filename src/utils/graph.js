@@ -15,10 +15,24 @@ function isManualTriggerNode(node) {
   return t.includes('manualtrigger') || t.endsWith('.start');
 }
 
+function isInteractiveOrSubworkflowTriggerNode(node) {
+  const t = String(node?.type || '').toLowerCase();
+  if (isManualTriggerNode(node) || isErrorTriggerNode(node)) return true;
+  if (
+    t.includes('executeworkflowtrigger') ||
+    t.endsWith('.workflowtrigger') ||
+    t.includes('chattrigger') ||
+    t.includes('evaluationtrigger')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isProductionTriggerNode(node) {
   if (!node || node.disabled) return false;
   const t = String(node.type || '').toLowerCase();
-  if (isManualTriggerNode(node) || isErrorTriggerNode(node) || isStickyNote(node)) {
+  if (isInteractiveOrSubworkflowTriggerNode(node) || isStickyNote(node)) {
     return false;
   }
   return (
@@ -176,6 +190,8 @@ function buildWorkflowGraph(workflow) {
 
   const mainOutgoing = new Map();
   const mainIncoming = new Map();
+  const nonMainOutgoing = new Map();
+  const nonMainIncoming = new Map();
   const allConnectedNames = new Set();
   const edges = [];
 
@@ -183,6 +199,8 @@ function buildWorkflowGraph(workflow) {
     if (!node?.name) continue;
     mainOutgoing.set(node.name, []);
     mainIncoming.set(node.name, []);
+    nonMainOutgoing.set(node.name, []);
+    nonMainIncoming.set(node.name, []);
   }
 
   for (const [sourceName, connTypes] of Object.entries(connections)) {
@@ -211,6 +229,11 @@ function buildWorkflowGraph(workflow) {
             if (!mainIncoming.has(targetName)) mainIncoming.set(targetName, []);
             mainOutgoing.get(sourceName).push(edge);
             mainIncoming.get(targetName).push(edge);
+          } else {
+            if (!nonMainOutgoing.has(sourceName)) nonMainOutgoing.set(sourceName, []);
+            if (!nonMainIncoming.has(targetName)) nonMainIncoming.set(targetName, []);
+            nonMainOutgoing.get(sourceName).push(edge);
+            nonMainIncoming.get(targetName).push(edge);
           }
         }
       });
@@ -218,8 +241,26 @@ function buildWorkflowGraph(workflow) {
   }
 
   function getAncestors(nodeName) {
-    const visited = new Set();
-    const stack = [nodeName];
+    // Phase 1: If nodeName is a sub-node (has non-main outgoing edges such as ai_document,
+    // ai_textSplitter, ai_tool, ai_languageModel, etc.), ascend its host chain recursively
+    // (e.g. Splitter -> Loader -> Summarization Chain), guarding against cycles.
+    const hostChainVisited = new Set([nodeName]);
+    const hostStack = [nodeName];
+    while (hostStack.length > 0) {
+      const curr = hostStack.pop();
+      const outHostEdges = nonMainOutgoing.get(curr) || [];
+      for (const edge of outHostEdges) {
+        if (!hostChainVisited.has(edge.to)) {
+          hostChainVisited.add(edge.to);
+          hostStack.push(edge.to);
+        }
+      }
+    }
+
+    // Phase 2: Union own main ancestors with every host node itself and all upstream
+    // ancestors (main + attached sub-nodes) of those host nodes.
+    const visited = new Set(hostChainVisited);
+    const stack = Array.from(hostChainVisited);
     while (stack.length > 0) {
       const curr = stack.pop();
       const incoming = mainIncoming.get(curr) || [];
@@ -229,10 +270,11 @@ function buildWorkflowGraph(workflow) {
           stack.push(edge.from);
         }
       }
-      for (const e of edges) {
-        if (e.connectionType !== 'main' && e.to === curr && !visited.has(e.from)) {
-          visited.add(e.from);
-          stack.push(e.from);
+      const subIncoming = nonMainIncoming.get(curr) || [];
+      for (const edge of subIncoming) {
+        if (!visited.has(edge.from)) {
+          visited.add(edge.from);
+          stack.push(edge.from);
         }
       }
     }

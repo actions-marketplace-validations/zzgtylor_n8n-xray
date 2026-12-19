@@ -232,6 +232,7 @@ export interface ReplayErrorInfo {
   nodeName: string;
   nodeType?: string;
   message: string;
+  hint?: string;
   stack?: string;
   inputSnapshot?: unknown[];
 }

@@ -16,8 +16,8 @@ const {
 const { extractNodeReferencesFromParameters } = require('./utils/expression');
 const { renderLintHtmlReport, renderDirectoryHtmlReport } = require('./htmlReport');
 
-const PLACEHOLDER_RE =
-  /^(?:<YOUR_[A-Z0-9_]+>|<REDACTED[^>]*>|YOUR_[A-Z0-9_]+|REPLACE_ME|CHANGE_ME|TODO|\*{3,}|x{3,}|dummy|placeholder)$/i;
+const PLACEHOLDER_WORD_RE =
+  /(?:your|here|replace|insert|enter|example|placeholder|dummy|changeme|change[_-\s]?me|todo|redacted|sanitized)/i;
 
 const SENSITIVE_KEY_RE =
   /(?:^|[_-])(?:api[_-]?key|apikey|secret|secret[_-]?key|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|webhook[_-]?key|webhook[_-]?token)$|^(?:apiKey|secretKey|accessToken|authToken|privateKey|clientSecret|webhookKey|x-api-key|authorization)$/i;
@@ -211,22 +211,77 @@ function maskSecretPreview(raw) {
   return `${s.slice(0, 8)}...${s.slice(-4)}`;
 }
 
+function hasHighConfidenceSecretPattern(str) {
+  if (typeof str !== 'string' || !str) return false;
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.sanitizeAs !== 'token' && pat.sanitizeAs !== 'pem') continue;
+    pat.regex.lastIndex = 0;
+    if (pat.regex.test(str)) return true;
+  }
+  return false;
+}
+
 function isPureDynamicOrPlaceholder(val) {
   if (typeof val !== 'string') return true;
   const trimmed = val.trim();
   if (!trimmed) return true;
-  if (PLACEHOLDER_RE.test(trimmed)) return true;
-  if (/^Bearer\s+(?:<YOUR_[A-Z0-9_]+>|\{\{.*\}\})$/i.test(trimmed)) return true;
+  if (hasHighConfidenceSecretPattern(trimmed)) return false;
 
-  if ((trimmed.startsWith('=') || trimmed.includes('{{')) && /\{\{[\s\S]*\}\}/.test(trimmed)) {
-    const stripped = trimmed.replace(/^=/, '').replace(/\{\{[\s\S]*?\}\}/g, '').trim();
-    if (stripped === '' || /^Bearer$/i.test(stripped)) {
-      const hasHardcodedSecret = SECRET_PATTERNS.some((p) => {
-        p.regex.lastIndex = 0;
-        return p.regex.test(trimmed);
-      });
-      if (!hasHardcodedSecret) return true;
-    }
+  // Strip leading n8n expression '=' prefix(es) and optional 'Bearer ' prefix
+  let body = trimmed.replace(/^=+/, '').trim();
+  if (/^bearer\s+/i.test(body)) {
+    body = body.replace(/^bearer\s+/i, '').trim();
+  }
+  if (!body) return true;
+
+  // Pure n8n dynamic expression(s) such as `={{ $env.API_KEY }}` or `=Bearer {{ $json.token }}`
+  if (/\{\{[\s\S]*\}\}/.test(body)) {
+    const strippedExpr = body.replace(/\{\{[\s\S]*?\}\}/g, '').trim();
+    if (strippedExpr === '') return true;
+  }
+
+  // Angle-bracket template tokens such as `<token>`, `<YOUR_API_KEY>`, `<your-api-key>`, `<REDACTED_PHONE>`
+  if (/^<[A-Za-z0-9_.:/\s-]{1,80}>$/.test(body)) {
+    return true;
+  }
+
+  // Strip outer wrapping delimiters (<...>, {{...}}, [...], (...), quotes)
+  const unwrapped = body
+    .replace(/^(?:<+|\{\{+|\(+|\[+|['"`]+)+/, '')
+    .replace(/(?:>+|\}\}+|\)+|\]+|['"`]+)+$/, '')
+    .trim();
+
+  if (!unwrapped) return true;
+
+  // Pure mask/filler runs composed solely of x, *, ., _, -
+  if (/^[xX*._-]+$/.test(unwrapped)) {
+    return true;
+  }
+
+  // Common template-author placeholder keywords (case-insensitive)
+  if (PLACEHOLDER_WORD_RE.test(unwrapped)) {
+    return true;
+  }
+
+  return false;
+}
+
+function isWebhookMatchPlaceholder(pat, rawMatch) {
+  if (pat.replacement === 'https://internal-api.example.com') return false;
+  const tailMatch = /[/:=]([^/:=?&]+)$/.exec(rawMatch);
+  if (tailMatch && isPureDynamicOrPlaceholder(tailMatch[1])) {
+    return true;
+  }
+  return false;
+}
+
+function isSecretPatternMatchPlaceholder(pat, matchArr) {
+  if (pat.sanitizeAs === 'bearer') {
+    const tokenPart = matchArr[0].replace(/^Bearer\s+/i, '');
+    return isPureDynamicOrPlaceholder(tokenPart);
+  }
+  if (pat.sanitizeAs === 'db_uri') {
+    return isPureDynamicOrPlaceholder(matchArr[2]);
   }
   return false;
 }
@@ -235,19 +290,20 @@ function isLikelyPlaintextSecretValue(val) {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
   if (isPureDynamicOrPlaceholder(trimmed)) return false;
-  if (CONFIG_ENUM_ALLOWLIST.has(trimmed.toLowerCase())) return false;
-  if (trimmed.length < 8) return false;
+  const clean = trimmed.replace(/^=+/, '').trim();
+  if (CONFIG_ENUM_ALLOWLIST.has(clean.toLowerCase())) return false;
+  if (clean.length < 8) return false;
 
-  if (/^[A-Za-z]+$/.test(trimmed) && trimmed.length < 20) {
+  if (/^[A-Za-z]+$/.test(clean) && clean.length < 20) {
     return false;
   }
-  if (/^[a-z]+(?:[_-][a-z]+)+$/i.test(trimmed) && !/\d/.test(trimmed) && trimmed.length < 16) {
+  if (/^[a-z]+(?:[_-][a-z]+)+$/i.test(clean) && !/\d/.test(clean) && clean.length < 16) {
     return false;
   }
 
-  const hasDigitOrSymbol = /[0-9!@#$%^&*+=._/-]/.test(trimmed);
-  const hasLetter = /[A-Za-z]/.test(trimmed);
-  return trimmed.length >= 12 || (hasLetter && hasDigitOrSymbol);
+  const hasDigitOrSymbol = /[0-9!@#$%^&*+=._/-]/.test(clean);
+  const hasLetter = /[A-Za-z]/.test(clean);
+  return clean.length >= 12 || (hasLetter && hasDigitOrSymbol);
 }
 
 function tryParseRawJsonContainer(str) {
@@ -288,6 +344,7 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
       pat.regex.lastIndex = 0;
       let m;
       while ((m = pat.regex.exec(value)) !== null) {
+        if (isWebhookMatchPlaceholder(pat, m[0])) continue;
         matchedByPattern = true;
         findings.push({
           ruleId: 'SEC001',
@@ -309,6 +366,7 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
       let m;
       while ((m = pat.regex.exec(value)) !== null) {
         if (pat.sanitizeAs === 'bearer' && (/\bsk-/.test(m[0]) || /\beyJ/.test(m[0]))) continue;
+        if (isSecretPatternMatchPlaceholder(pat, m)) continue;
         matchedByPattern = true;
         findings.push({
           ruleId: 'SEC001',
@@ -602,14 +660,122 @@ function lintWorkflow(workflow, { strict = false, lang } = {}) {
   };
 }
 
+function getValueAtJsonPath(root, pathArr) {
+  let curr = root;
+  for (let i = 0; i < pathArr.length; i++) {
+    if (curr === null || curr === undefined || typeof curr !== 'object') return undefined;
+    curr = curr[pathArr[i]];
+  }
+  return curr;
+}
+
+function patchRawJsonStringPreservingFormat(rawJsonStr, origObj, cleanObj) {
+  const out = [];
+  const stack = [];
+  const len = rawJsonStr.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = rawJsonStr[i];
+    if (ch === '{') {
+      stack.push({ type: 'obj', key: null });
+      out.push(ch);
+    } else if (ch === '[') {
+      stack.push({ type: 'arr', index: 0 });
+      out.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      stack.pop();
+      out.push(ch);
+    } else if (ch === ',') {
+      if (stack.length > 0) {
+        const top = stack[stack.length - 1];
+        if (top.type === 'arr') top.index += 1;
+        else if (top.type === 'obj') top.key = null;
+      }
+      out.push(ch);
+    } else if (ch === '"') {
+      let j = i + 1;
+      while (j < len) {
+        if (rawJsonStr[j] === '\\') {
+          j += 2;
+        } else if (rawJsonStr[j] === '"') {
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      const literal = rawJsonStr.slice(i, j + 1);
+      let m = j + 1;
+      while (
+        m < len &&
+        (rawJsonStr[m] === ' ' || rawJsonStr[m] === '\t' || rawJsonStr[m] === '\r' || rawJsonStr[m] === '\n')
+      ) {
+        m += 1;
+      }
+      const isKey = m < len && rawJsonStr[m] === ':';
+      if (isKey) {
+        if (stack.length > 0 && stack[stack.length - 1].type === 'obj') {
+          try {
+            stack[stack.length - 1].key = JSON.parse(literal);
+          } catch {
+            stack[stack.length - 1].key = null;
+          }
+        }
+        out.push(literal);
+      } else {
+        const pathArr = stack.map((f) => (f.type === 'obj' ? f.key : f.index));
+        const oldVal = getValueAtJsonPath(origObj, pathArr);
+        const newVal = getValueAtJsonPath(cleanObj, pathArr);
+        if (typeof newVal === 'string' && newVal !== oldVal) {
+          out.push(JSON.stringify(newVal));
+        } else {
+          out.push(literal);
+        }
+      }
+      i = j;
+    } else {
+      out.push(ch);
+    }
+  }
+
+  const patched = out.join('');
+  try {
+    const reparsed = JSON.parse(patched);
+    if (JSON.stringify(reparsed) === JSON.stringify(cleanObj)) {
+      return patched;
+    }
+  } catch {
+    // Fallback to formatted JSON.stringify below
+  }
+
+  if (/\r?\n/.test(rawJsonStr)) {
+    const indentMatch = /\n([ \t]+)"/.exec(rawJsonStr);
+    const indent = indentMatch ? indentMatch[1] : 2;
+    return JSON.stringify(cleanObj, null, indent);
+  }
+  return JSON.stringify(cleanObj);
+}
+
 function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = false, parentKey = '', stats }) {
   if (typeof str !== 'string' || str.length === 0) return str;
 
   if (!isCodeScript && !usePlaceholderOnly) {
     const parsedJson = tryParseRawJsonContainer(str);
     if (parsedJson) {
-      const cleanedJsonObj = sanitizeParametersDeep(parsedJson, stats, parentKey, true);
-      return JSON.stringify(cleanedJsonObj);
+      const subStats = {
+        secretsRedacted: 0,
+        webhooksRedacted: 0,
+        piiRedacted: 0,
+      };
+      const cleanedJsonObj = sanitizeParametersDeep(parsedJson, subStats, parentKey, true);
+      const totalChanges =
+        subStats.secretsRedacted + subStats.webhooksRedacted + subStats.piiRedacted;
+      if (totalChanges === 0) {
+        return str;
+      }
+      stats.secretsRedacted += subStats.secretsRedacted;
+      stats.webhooksRedacted += subStats.webhooksRedacted;
+      stats.piiRedacted += subStats.piiRedacted;
+      return patchRawJsonStringPreservingFormat(str, parsedJson, cleanedJsonObj);
     }
   }
 
@@ -620,7 +786,8 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
     pat.regex.lastIndex = 0;
     if (pat.regex.test(out)) {
       pat.regex.lastIndex = 0;
-      out = out.replace(pat.regex, () => {
+      out = out.replace(pat.regex, (fullMatch) => {
+        if (isWebhookMatchPlaceholder(pat, fullMatch)) return fullMatch;
         stats.webhooksRedacted++;
         return pat.replacement;
       });
@@ -641,7 +808,8 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
       pat.regex.lastIndex = 0;
       if (pat.regex.test(out)) {
         pat.regex.lastIndex = 0;
-        out = out.replace(pat.regex, (_full, prefix, _pwd, suffix) => {
+        out = out.replace(pat.regex, (full, prefix, pwd, suffix) => {
+          if (isPureDynamicOrPlaceholder(pwd)) return full;
           stats.secretsRedacted++;
           return `${prefix}<YOUR_DB_PASSWORD>${suffix}`;
         });
@@ -652,12 +820,16 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
   const bearerFullRe = /\bBearer\s+(?!\{\{|\$[A-Za-z_]|<YOUR_|YOUR_)[A-Za-z0-9._~+/=-]{16,}\b/g;
   if (bearerFullRe.test(out)) {
     bearerFullRe.lastIndex = 0;
-    out = out.replace(bearerFullRe, () => {
+    let replacedBearer = false;
+    out = out.replace(bearerFullRe, (full) => {
+      const tokenPart = full.replace(/^Bearer\s+/i, '');
+      if (isPureDynamicOrPlaceholder(tokenPart)) return full;
+      replacedBearer = true;
       stats.secretsRedacted++;
       if (plainMode) return 'Bearer <YOUR_API_KEY>';
       return 'Bearer {{ $env.API_KEY }}';
     });
-    if (!plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
+    if (replacedBearer && !plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
       out = '=' + out;
     }
   }

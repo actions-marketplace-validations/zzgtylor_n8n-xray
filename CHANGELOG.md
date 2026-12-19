@@ -2,6 +2,17 @@
 
 All notable changes to **`n8n-xray`** are documented in this file.
 
+## [2.0.1] - 2026-12-19
+
+### Fixed (Real-World 30-Workflow Stress-Test Hardening)
+- **SEC001 Placeholder Recognition (`src/lint.js`)**: Eliminated false positives on template-author placeholders prefixed with n8n's `=` expression marker or wrapped in delimiters (e.g. `=YOUR_API_KEY_HERE`, `<your-api-key>`, `{{YOUR_TOKEN}}`, `REPLACE_ME`, `CHANGE_ME`, `xxx`, `***`, `TODO`, `INSERT_KEY_HERE`, `ENTER_YOUR_..._HERE`, `<token>`, `example`, `placeholder`, `dummy`, `changeme`) using a unified predicate shared identically across `scanValueForSecrets`, `sanitizeParametersDeep`, and `sanitizeStringValue`, while keeping real secrets (`=sk-proj-...`, `Bearer eyJ...`, etc.) strictly blocked.
+- **REL001 Trigger Noise Reduction (`src/utils/graph.js`)**: Updated `isProductionTriggerNode` to exclude sub-workflow and interactive triggers (`executeWorkflowTrigger`, `.workflowTrigger`, `chatTrigger`, `manualChatTrigger`, `manualTrigger`, `errorTrigger`, `n8n-nodes-base.start`, `evaluationTrigger`) while continuing to alert on real unattended/endpoint triggers (`scheduleTrigger`, `cron`, `interval`, `webhook`, `formTrigger`, and external app `*Trigger` nodes, including mixed workflows).
+- **REF002 Multi-Layer LangChain Sub-Node Context (`src/utils/graph.js`)**: Enhanced `buildWorkflowGraph().getAncestors()` to recursively ascend non-`main` `ai_*` host chains (e.g. `Recursive Character Text Splitter -> Default Data Loader -> Summarization Chain`) with cycle protection so sub-nodes referencing their host's `main` upstream nodes no longer trigger false `REF002` warnings.
+- **Byte-Exact Sanitize Invariant & Multi-Line JSON Formatting (`src/lint.js`)**: `sanitizeStringValue` now returns raw JSON container strings (such as `outputParserStructured.jsonSchemaExample`) byte-for-byte unchanged when zero redactions occur, and uses path-aware lexical string patching when redacting secrets inside multi-line JSON strings so original indentation and newlines are preserved alongside valid `JSON.parse` output.
+- **Actionable Firewall Replay Crash Hint (`src/replay.js`, `src/htmlReport.js`)**: When an outbound LLM/HTTP node is blocked by the firewall without a `mockResponses` entry and a downstream node crashes reading the echoed request payload (`_interceptedByDoctor: true`), `error.hint` now provides a bilingual remediation guide pointing directly to the intercepted upstream node across JSON, CLI text, Markdown, and HTML reports. Documented `mockResponses` usage in `README.md` and `README.en.md`.
+
+---
+
 ## [2.0.0] - 2026-12-18
 
 ### Breaking / Rebrand

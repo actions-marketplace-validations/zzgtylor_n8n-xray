@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.0) — 给黑盒 n8n 工作流拍 X 光
+# 🩻 `n8n-xray` (v2.0.1) — 给黑盒 n8n 工作流拍 X 光
 
 **简体中文** | **[English](./README.en.md)**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.0" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.1" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -109,6 +109,20 @@ npx n8n-xray test examples/workflow-v2-buggy.json --mock examples/mock-step10.js
 
 # 3. 在修复版工作流上跳步验证：跳过前 7 步 (0 Token) + 硬拦截发 X 与客户群通知 (Exit Code: 0)
 npx n8n-xray test examples/workflow-v2-clean.json --mock examples/mock-step10.json --format html -o replay.html
+```
+
+**💡 为被拦截的中间 LLM / HTTP 节点配置 `mockResponses`**：回放时，所有外部 HTTP / AI 节点都会被防火墙自动拦截。若被拦截节点位于流程**中间**（下游节点还需读取它的 API 响应字段，如 `$json.output[0].Idea` 或 `choices[0].message.content`），请在 `mock.json` 中通过 `"mockResponses"` 注入模拟返回，避免下游收到请求回显而报错：
+
+```json
+{
+  "fromNode": "调用大模型生成",
+  "inputItems": [{ "topic": "n8n 自动化测试" }],
+  "mockResponses": {
+    "调用大模型生成": [
+      { "output": [{ "Idea": "0 Token 离线沙盒回放" }] }
+    ]
+  }
+}
 ```
 
 ---
