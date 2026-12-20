@@ -374,7 +374,10 @@ function readWorkflowFromGitRef(gitRef, filePath, { lang } = {}) {
         : `无法定位 ${filePath} 所属的 Git 仓库根目录: ${err.message}`
     );
   }
-  const relPosix = path.relative(repoRoot, absFile).split(path.sep).join('/');
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  const realRepoRoot = realpath(repoRoot);
+  const realAbsFile = realpath(absFile);
+  const relPosix = path.relative(realRepoRoot, realAbsFile).split(path.sep).join('/');
   let rawJson;
   try {
     rawJson = execFileSync('git', ['show', `${gitRef}:${relPosix}`], {

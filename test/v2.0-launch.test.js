@@ -74,8 +74,10 @@ test('v2.0 Brand #1: package.json, bin/n8n-xray.js, action.yml, and workflow tem
 
   assert.equal(fs.existsSync(BIN_PATH), true);
   assert.equal(fs.existsSync(path.join(ROOT_DIR, 'bin', 'n8n-doctor.js')), false);
-  const binStat = fs.statSync(BIN_PATH);
-  assert.ok((binStat.mode & 0o111) !== 0, 'bin/n8n-xray.js must be executable (chmod +x)');
+  if (process.platform !== 'win32') {
+    const binStat = fs.statSync(BIN_PATH);
+    assert.ok((binStat.mode & 0o111) !== 0, 'bin/n8n-xray.js must be executable (chmod +x)');
+  }
 
   const actionYml = fs.readFileSync(path.join(ROOT_DIR, 'action.yml'), 'utf8');
   assert.match(actionYml, /bin\/n8n-xray\.js/);
@@ -409,8 +411,10 @@ test('v2.0 Init #10: `n8n-xray init` creates executable pre-commit hook and GitH
     assert.equal(fs.existsSync(hookPath), true);
     assert.equal(fs.existsSync(ciPath), true);
 
-    const hookStat = fs.statSync(hookPath);
-    assert.ok((hookStat.mode & 0o111) !== 0, 'pre-commit hook must have chmod +x executable permission');
+    if (process.platform !== 'win32') {
+      const hookStat = fs.statSync(hookPath);
+      assert.ok((hookStat.mode & 0o111) !== 0, 'pre-commit hook must have chmod +x executable permission');
+    }
 
     const hookContent1 = fs.readFileSync(hookPath, 'utf8');
     assert.match(hookContent1, /# >>> n8n-xray pre-commit >>>/);

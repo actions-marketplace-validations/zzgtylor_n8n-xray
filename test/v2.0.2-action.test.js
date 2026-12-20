@@ -26,7 +26,7 @@ function makeLocalTempDir(prefix) {
 }
 
 function extractActionBashScript() {
-  const actionYml = fs.readFileSync(path.join(ROOT_DIR, 'action.yml'), 'utf8');
+  const actionYml = fs.readFileSync(path.join(ROOT_DIR, 'action.yml'), 'utf8').replace(/\r\n/g, '\n');
   const runBlockMatch = /run:\s*\|\n([\s\S]+)$/.exec(actionYml);
   assert.ok(runBlockMatch, 'Could not extract run script from action.yml');
   return runBlockMatch[1]
@@ -172,7 +172,11 @@ test('v2.0.2 #3 (PR Report Bilingual Rename vs Same-Path): renders base-branch c
   );
 });
 
-test('v2.0.2 #4 (Action E2E --old-label): action.yml passes --old-label for both modified (M) and renamed (R) workflows without leaking mktemp paths', () => {
+test('v2.0.2 #4 (Action E2E --old-label): action.yml passes --old-label for both modified (M) and renamed (R) workflows without leaking mktemp paths', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('action.yml bash runner script is verified on Linux/macOS CI runners');
+    return;
+  }
   const tmpRepo = makeLocalTempDir('action-old-label');
   const wfDir = path.join(tmpRepo, 'workflows');
   const mockBinDir = path.join(tmpRepo, '.mock-bin');
@@ -400,7 +404,11 @@ test('v2.0.2 #11 (CLI truncate-report): binary subcommand exits 0 and writes tru
   }
 });
 
-test('v2.0.2 #12 (Action E2E >60000 Truncation): truncates report_file <=60000, saves .full.md, and appends full report to GITHUB_STEP_SUMMARY', () => {
+test('v2.0.2 #12 (Action E2E >60000 Truncation): truncates report_file <=60000, saves .full.md, and appends full report to GITHUB_STEP_SUMMARY', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('action.yml bash runner script is verified on Linux/macOS CI runners');
+    return;
+  }
   const tmpRepo = makeLocalTempDir('action-truncate-60k');
   const wfDir = path.join(tmpRepo, 'workflows');
   const mockBinDir = path.join(tmpRepo, '.mock-bin');

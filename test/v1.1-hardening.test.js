@@ -74,7 +74,11 @@ test('v1.1 CLI/Action #1: --out + --github-annotations keeps output file 100% pu
   }
 });
 
-test('v1.1 Action #2: handles workflow filenames with spaces/parentheses and git mv rename semantic diff', () => {
+test('v1.1 Action #2: handles workflow filenames with spaces/parentheses and git mv rename semantic diff', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('action.yml bash runner script is verified on Linux/macOS CI runners');
+    return;
+  }
   const tmpRepo = makeLocalTempDir('git-action');
   const wfDir = path.join(tmpRepo, 'workflows');
   const mockBinDir = path.join(tmpRepo, '.mock-bin');
