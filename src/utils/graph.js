@@ -162,6 +162,7 @@ function isOutboundSideEffectNode(node) {
     'shopify',
     's3',
     'aws',
+    'respondtowebhook',
   ];
 
   for (const kw of sideEffectKeywords) {
@@ -384,9 +385,19 @@ function buildWorkflowGraph(workflow) {
   }
 
   /**
-   * Finds all elementary directed cycles in the main execution graph.
+   * Finds elementary directed cycles in the main execution graph with cycle and step budgets
+   * so large or dense cyclic workflows (250+ nodes) finish safely in milliseconds.
    */
-  function findCycles() {
+  function findCycles(options = {}) {
+    const maxCycles =
+      Number.isFinite(Number(options.maxCycles)) && Number(options.maxCycles) > 0
+        ? Number(options.maxCycles)
+        : 50;
+    const maxSteps =
+      Number.isFinite(Number(options.maxSteps)) && Number(options.maxSteps) > 0
+        ? Number(options.maxSteps)
+        : 20000;
+
     const nodeList = Array.from(nodesByName.keys()).filter((name) => {
       const n = nodesByName.get(name);
       return n && !n.disabled && !isStickyNote(n);
@@ -405,32 +416,54 @@ function buildWorkflowGraph(workflow) {
 
     const seenSignatures = new Set();
     const cycles = [];
+    let steps = 0;
+    let budgetExhausted = false;
+
+    function recordCycle(rawCycleNodes) {
+      if (!rawCycleNodes || rawCycleNodes.length === 0) return;
+      let minIdx = 0;
+      for (let k = 1; k < rawCycleNodes.length; k++) {
+        if (rawCycleNodes[k] < rawCycleNodes[minIdx]) minIdx = k;
+      }
+      const rotated = [...rawCycleNodes.slice(minIdx), ...rawCycleNodes.slice(0, minIdx)];
+      const sig = rotated.join(' -> ');
+      if (!seenSignatures.has(sig)) {
+        seenSignatures.add(sig);
+        cycles.push([...rotated, rotated[0]]);
+        if (cycles.length >= maxCycles) {
+          budgetExhausted = true;
+        }
+      }
+    }
 
     for (let i = 0; i < nodeList.length; i++) {
+      if (budgetExhausted || cycles.length >= maxCycles || steps >= maxSteps) {
+        break;
+      }
       const startNode = nodeList[i];
       const path = [startNode];
-      const onPath = new Set([startNode]);
+      const pathIndex = new Map([[startNode, 0]]);
 
       function dfs(curr) {
+        if (budgetExhausted) return;
+        steps += 1;
+        if (steps >= maxSteps || cycles.length >= maxCycles) {
+          budgetExhausted = true;
+          return;
+        }
         const neighbors = adj.get(curr) || [];
         for (const next of neighbors) {
-          if (next === startNode) {
-            let minIdx = 0;
-            for (let k = 1; k < path.length; k++) {
-              if (path[k] < path[minIdx]) minIdx = k;
-            }
-            const rotated = [...path.slice(minIdx), ...path.slice(0, minIdx)];
-            const sig = rotated.join(' -> ');
-            if (!seenSignatures.has(sig)) {
-              seenSignatures.add(sig);
-              cycles.push([...rotated, rotated[0]]);
-            }
-          } else if (!onPath.has(next) && path.length < 50) {
-            onPath.add(next);
+          if (budgetExhausted) return;
+          if (pathIndex.has(next)) {
+            const idx = pathIndex.get(next);
+            recordCycle(path.slice(idx));
+            if (budgetExhausted) return;
+          } else {
+            pathIndex.set(next, path.length);
             path.push(next);
             dfs(next);
             path.pop();
-            onPath.delete(next);
+            pathIndex.delete(next);
           }
         }
       }

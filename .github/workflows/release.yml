@@ -17,12 +17,12 @@ jobs:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Node.js 20 with npm registry
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 22 with npm registry
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Verify Git tag matches package.json version
@@ -39,9 +39,9 @@ jobs:
 
       - name: Smoke test bundled demo & CLI binary
         run: |
-          ./bin/n8n-xray.js --version
-          ./bin/n8n-xray.js demo
-          ./bin/n8n-xray.js demo --lang en
+          node ./bin/n8n-xray.js --version
+          node ./bin/n8n-xray.js demo
+          node ./bin/n8n-xray.js demo --lang en
 
       - name: Check whether this version is already on npm
         id: npmcheck

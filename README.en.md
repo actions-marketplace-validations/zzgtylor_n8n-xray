@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.2) — X-Ray Vision for Black-Box n8n Workflows
+# 🩻 `n8n-xray` (v2.1.0) — X-Ray Vision for Black-Box n8n Workflows
 
 **[简体中文](./README.md)** | **English**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.2" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.1.0" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -157,6 +157,20 @@ const diff = diffWorkflows(oldWf, newWf, { lang: 'en' });
 const html = renderHtmlReport('diff', diff, { newWf, lang: 'en' });
 const scan = scanDirectory('./workflows', { strict: true, lang: 'en' });
 ```
+
+### 6️⃣ Enterprise Capabilities (v2.1.0)
+
+- **Configuration & Node-Level Ignores**: Add `.n8n-xrayrc.json` (or pass `--config <path>`) to configure `rules` overrides (`off`/`warn`/`error`), directory `ignore` globs, `customSecrets` detection/redaction (`<YOUR_CUSTOM_SECRET>`), `allowlist` exemptions, and default `lang`/`strict`. Suppress alerts on individual nodes via `node.notes` with `@n8n-xray-ignore` or `@n8n-xray-ignore REL001, REF002`.
+- **n8n Public REST API Integration**:
+  ```bash
+  # Pull workflows with cursor pagination (falls back to N8N_API_URL / N8N_BASE_URL and N8N_API_KEY)
+  npx n8n-xray pull --url https://n8n.example.com --api-key $N8N_API_KEY --out ./workflows --active-only
+
+  # Extract a mock replay bundle directly by execution ID
+  npx n8n-xray extract-mock --execution-id 12345 --url https://n8n.example.com --api-key $N8N_API_KEY -o step.mock.json
+  ```
+- **Git-Native Diff & Unified Line Diffs**: Compare against any Git ref via `npx n8n-xray diff --git HEAD~1 path/to/workflow.json`. Changes to `Code` scripts and multi-line `Prompt` fields include zero-dependency LCS unified diffs (Markdown ```` ```diff ```` blocks and XSS-escaped HTML red/green lines).
+- **SARIF 2.1.0 & Expanded Replay Nodes**: Emit OASIS SARIF 2.1.0 reports via `npx n8n-xray check ./workflows --format sarif -o n8n-xray.sarif`. Offline replay now supports `Split Out`, `Aggregate`, `Remove Duplicates`, `Sort`, `Summarize`, and `Respond to Webhook` interception.
 
 ---
 

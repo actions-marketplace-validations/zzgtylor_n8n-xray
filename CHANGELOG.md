@@ -2,6 +2,28 @@
 
 All notable changes to **`n8n-xray`** are documented in this file.
 
+## [2.1.0] - 2026-12-19
+
+### Added (Enterprise-Ready Upgrade)
+- **Configuration File & Inline Node Ignores (`src/config.js`, `src/lint.js`, `src/cli.js`)**:
+  - Added `.n8n-xrayrc.json` auto-discovery (`loadConfig(startDir, explicitConfigPath)`) and `--config <path>` CLI override.
+  - Supports `rules` severity overrides (`off` / `warn` / `error`), `ignore` glob patterns in `scanDirectory`, `customSecrets` (regex detection as `SEC001` and redaction to `<YOUR_CUSTOM_SECRET>`), `allowlist` (string/regex exemptions for `SEC001` and sanitize), and default `lang` / `strict` settings (CLI flags override config).
+  - Supports node-level `node.notes` inline suppressions: `@n8n-xray-ignore` (all rules on the node) and `@n8n-xray-ignore CODE1, CODE2` (targeted rule suppression).
+- **n8n Public REST API Integration (`src/n8nApi.js`, `src/cli.js`)**:
+  - Added `n8n-xray pull --url <n8nBaseUrl> --api-key <key> [--out ./workflows] [--active-only] [--limit N]` (`pullWorkflowsFromN8n`) using Node 18+ native `fetch` (`X-N8N-API-KEY` header, `nextCursor` pagination, safe filename sanitization, env fallbacks `N8N_API_URL`/`N8N_BASE_URL` and `N8N_API_KEY`, zero API key logging).
+  - Added `n8n-xray extract-mock --execution-id <id> [--url] [--api-key] [--node] [-o]` (`fetchExecutionFromN8n`) calling `/api/v1/executions/:id?includeData=true` while preserving local file extraction compatibility.
+- **Git-Native Diff, Unified Line Diffs & Expanded Replay Engine (`src/diff.js`, `src/htmlReport.js`, `src/replay.js`, `src/utils/graph.js`)**:
+  - Added `n8n-xray diff --git <ref> <workflow.json>` via `git show ${ref}:${relPath}` (handles spaces in filenames).
+  - Added zero-dependency LCS `buildUnifiedLineDiff(oldText, newText, { contextLines = 2 })`, attached as `modifiedNodes[*].codeDiffs` for `Code` scripts and multi-line `Prompt` fields, rendered as ```` ```diff ```` blocks in Markdown and strictly XSS-escaped red/green lines in HTML reports.
+  - Added offline replay support for `Split Out`, `Aggregate`, `Remove Duplicates`, `Sort`, and `Summarize` nodes (sync & async engines), and added `respondtowebhook` to `isOutboundSideEffectNode` with default `responseCode: 200` and `respondWith` normalization.
+- **SARIF 2.1.0, Huge-Workflow Cycle Budgets & Cross-Platform Node 24 CI (`src/lint.js`, `src/utils/graph.js`, `.github/workflows/*`, `action.yml`, `src/init.js`)**:
+  - Added OASIS SARIF 2.1.0 output (`formatSarifReport` / `--format sarif`) for single-file and directory `check`/`lint`.
+  - Added `findCycles({ maxCycles = 50, maxSteps = 20000 })` budget guards so 250+ node dense cyclic workflows complete in milliseconds.
+  - Upgraded `.github/workflows/ci.yml` to a cross-platform matrix (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node `20.x`, `22.x`).
+  - Upgraded all GitHub Actions across `action.yml`, CI/release workflows, `examples/github-workflow-n8n-xray.yml`, and `src/init.js` to Node 24 native majors (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/github-script@v9`).
+
+---
+
 ## [2.0.2] - 2026-12-19
 
 ### Fixed (Real-World GitHub Action PR Comment Hardening)

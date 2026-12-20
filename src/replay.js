@@ -740,6 +740,275 @@ function executeSplitInBatchesNode(node, items, splitStates, nodeContexts) {
   return { outputBranches: branches, logs: [], cursorAdvanced: true };
 }
 
+function getByDotPath(obj, dotPath) {
+  if (obj === null || obj === undefined || !dotPath) return undefined;
+  const parts = String(dotPath).split('.').filter(Boolean);
+  let curr = obj;
+  for (const part of parts) {
+    if (curr === null || curr === undefined || typeof curr !== 'object') return undefined;
+    curr = curr[part];
+  }
+  return curr;
+}
+
+function executeSplitOutNode(node, items) {
+  const params = node.parameters || {};
+  const fieldToSplit = String(params.fieldToSplitOut || '').trim();
+  const includeMode = String(params.include || 'noOtherFields');
+  const destField = String(params.destinationFieldName || '').trim();
+  const selectedRaw = params.fieldsToInclude;
+  const selectedFields = Array.isArray(selectedRaw)
+    ? selectedRaw.map((f) => String(f).trim()).filter(Boolean)
+    : typeof selectedRaw === 'string'
+    ? selectedRaw.split(',').map((f) => f.trim()).filter(Boolean)
+    : [];
+
+  const outItems = [];
+  for (const item of items) {
+    const srcJson = item?.json && typeof item.json === 'object' ? item.json : {};
+    const targetVal = fieldToSplit ? getByDotPath(srcJson, fieldToSplit) : srcJson;
+    if (!Array.isArray(targetVal)) {
+      if (targetVal !== undefined && params.options?.disableDotNotation !== true) {
+        continue;
+      }
+      continue;
+    }
+
+    const baseOther = {};
+    if (includeMode === 'allOtherFields') {
+      const rootKey = fieldToSplit.split('.')[0];
+      for (const [k, v] of Object.entries(srcJson)) {
+        if (k === rootKey && !fieldToSplit.includes('.')) continue;
+        baseOther[k] = deepClone(v);
+      }
+    } else if (includeMode === 'selectedOtherFields') {
+      for (const f of selectedFields) {
+        const val = getByDotPath(srcJson, f);
+        if (val !== undefined) {
+          setByDotPath(baseOther, f, deepClone(val));
+        }
+      }
+    }
+
+    for (const el of targetVal) {
+      if (destField) {
+        const nextJson = deepClone(baseOther);
+        setByDotPath(nextJson, destField, deepClone(el));
+        outItems.push({ json: nextJson });
+      } else if (el && typeof el === 'object' && !Array.isArray(el)) {
+        outItems.push({ json: { ...deepClone(baseOther), ...deepClone(el) } });
+      } else {
+        const fallbackKey = fieldToSplit.split('.').pop() || 'value';
+        const nextJson = deepClone(baseOther);
+        nextJson[fallbackKey] = deepClone(el);
+        outItems.push({ json: nextJson });
+      }
+    }
+  }
+  return { outputBranches: [outItems], logs: [] };
+}
+
+function executeAggregateNode(node, items) {
+  const params = node.parameters || {};
+  const mode = String(params.aggregate || 'aggregateIndividualFields');
+
+  if (mode === 'aggregateAllItemData') {
+    const destField = String(params.destinationFieldName || 'data').trim() || 'data';
+    const includeFields = Array.isArray(params.fieldsToInclude)
+      ? params.fieldsToInclude
+      : typeof params.fieldsToInclude === 'string' && params.fieldsToInclude.trim()
+      ? params.fieldsToInclude.split(',').map((s) => s.trim()).filter(Boolean)
+      : null;
+
+    const aggregated = items.map((item) => {
+      const src = item?.json || {};
+      if (!includeFields || includeFields.length === 0) return deepClone(src);
+      const picked = {};
+      for (const f of includeFields) {
+        const val = getByDotPath(src, f);
+        if (val !== undefined) setByDotPath(picked, f, deepClone(val));
+      }
+      return picked;
+    });
+    const out = {};
+    setByDotPath(out, destField, aggregated);
+    return { outputBranches: [[{ json: out }]], logs: [] };
+  }
+
+  const fieldsList = Array.isArray(params.fieldsToAggregate?.fieldToAggregate)
+    ? params.fieldsToAggregate.fieldToAggregate
+    : [];
+  const out = {};
+  for (const entry of fieldsList) {
+    const srcField = String(entry?.fieldToAggregate || '').trim();
+    if (!srcField) continue;
+    const renameTo = entry?.renameField && entry?.outputFieldName ? String(entry.renameField ? entry.outputFieldName : srcField).trim() : srcField;
+    const values = [];
+    for (const item of items) {
+      const val = getByDotPath(item?.json, srcField);
+      if (val !== undefined) {
+        values.push(deepClone(val));
+      }
+    }
+    setByDotPath(out, renameTo, values);
+  }
+  return { outputBranches: [[{ json: out }]], logs: [] };
+}
+
+function stableStringify(val) {
+  if (val === null || val === undefined) return String(val);
+  if (typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return '[' + val.map(stableStringify).join(',') + ']';
+  const keys = Object.keys(val).sort();
+  return '{' + keys.map((k) => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(',') + '}';
+}
+
+function executeRemoveDuplicatesNode(node, items) {
+  const params = node.parameters || {};
+  const compareMode = String(params.compare || 'allFields');
+  let selectedFields = [];
+  if (compareMode === 'selectedFields') {
+    const raw = params.fieldsToCompare;
+    if (Array.isArray(raw)) {
+      selectedFields = raw.map((f) => (typeof f === 'object' ? f.fieldName : f)).filter(Boolean);
+    } else if (Array.isArray(raw?.fieldsToCompare)) {
+      selectedFields = raw.fieldsToCompare
+        .map((f) => (typeof f === 'object' ? f.fieldName : f))
+        .filter(Boolean);
+    } else if (typeof raw === 'string' && raw.trim()) {
+      selectedFields = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }
+
+  const seen = new Set();
+  const kept = [];
+  for (const item of items) {
+    const srcJson = item?.json || {};
+    let sig;
+    if (compareMode === 'selectedFields' && selectedFields.length > 0) {
+      sig = stableStringify(selectedFields.map((f) => getByDotPath(srcJson, f)));
+    } else {
+      sig = stableStringify(srcJson);
+    }
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      kept.push(deepClone(item));
+    }
+  }
+  return { outputBranches: [kept], logs: [] };
+}
+
+function executeSortNode(node, items) {
+  const params = node.parameters || {};
+  const sortFields = Array.isArray(params.sortFieldsUi?.sortField)
+    ? params.sortFieldsUi.sortField
+    : [];
+  const sorted = deepClone(items);
+  if (sortFields.length === 0) {
+    return { outputBranches: [sorted], logs: [] };
+  }
+
+  sorted.sort((a, b) => {
+    for (const rule of sortFields) {
+      const fieldName = String(rule?.fieldName || '').trim();
+      if (!fieldName) continue;
+      const dir = String(rule?.order || 'ascending').toLowerCase() === 'descending' ? -1 : 1;
+      const va = getByDotPath(a?.json, fieldName);
+      const vb = getByDotPath(b?.json, fieldName);
+      if (va === vb) continue;
+      if (va === undefined || va === null) return 1;
+      if (vb === undefined || vb === null) return -1;
+      const na = typeof va === 'number' ? va : Number.isFinite(Number(va)) && va !== '' ? Number(va) : NaN;
+      const nb = typeof vb === 'number' ? vb : Number.isFinite(Number(vb)) && vb !== '' ? Number(vb) : NaN;
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+        if (na < nb) return -1 * dir;
+        if (na > nb) return 1 * dir;
+      } else {
+        const cmp = String(va).localeCompare(String(vb));
+        if (cmp !== 0) return cmp * dir;
+      }
+    }
+    return 0;
+  });
+
+  return { outputBranches: [sorted], logs: [] };
+}
+
+function computeSummarizeMetric(groupItems, field, aggregation, options = {}) {
+  const vals = groupItems
+    .map((item) => getByDotPath(item?.json, field))
+    .filter((v) => v !== undefined && v !== null);
+  const agg = String(aggregation || 'count').toLowerCase();
+
+  if (agg === 'count') {
+    return vals.length;
+  }
+  if (agg === 'concatenate' || agg === 'concat') {
+    const sep = options.separateBy ?? ', ';
+    return vals.map((v) => String(v)).join(sep);
+  }
+  const nums = vals.map((v) => Number(v)).filter((n) => Number.isFinite(n));
+  if (nums.length === 0) return 0;
+  if (agg === 'sum') {
+    return nums.reduce((acc, n) => acc + n, 0);
+  }
+  if (agg === 'average' || agg === 'avg') {
+    return nums.reduce((acc, n) => acc + n, 0) / nums.length;
+  }
+  if (agg === 'min') {
+    return Math.min(...nums);
+  }
+  if (agg === 'max') {
+    return Math.max(...nums);
+  }
+  return vals.length;
+}
+
+function executeSummarizeNode(node, items) {
+  const params = node.parameters || {};
+  const specs = Array.isArray(params.fieldsToSummarize?.values)
+    ? params.fieldsToSummarize.values
+    : [];
+  const splitRaw = params.fieldsToSplitBy;
+  const splitFields = Array.isArray(splitRaw)
+    ? splitRaw.map((s) => String(s).trim()).filter(Boolean)
+    : typeof splitRaw === 'string' && splitRaw.trim()
+    ? splitRaw.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  const groups = new Map();
+  if (splitFields.length === 0) {
+    groups.set('__all__', { keyObj: {}, items });
+  } else {
+    for (const item of items) {
+      const keyObj = {};
+      for (const f of splitFields) {
+        keyObj[f] = getByDotPath(item?.json, f);
+      }
+      const sig = stableStringify(keyObj);
+      if (!groups.has(sig)) {
+        groups.set(sig, { keyObj, items: [] });
+      }
+      groups.get(sig).items.push(item);
+    }
+  }
+
+  const outItems = [];
+  for (const group of groups.values()) {
+    const row = deepClone(group.keyObj);
+    for (const spec of specs) {
+      const field = String(spec?.field || '').trim();
+      const aggregation = String(spec?.aggregation || 'count').toLowerCase();
+      if (!field) continue;
+      const metricKey = `${aggregation}_${field}`;
+      row[metricKey] = computeSummarizeMetric(group.items, field, aggregation, spec);
+    }
+    outItems.push({ json: row });
+  }
+
+  return { outputBranches: [outItems], logs: [] };
+}
+
 function subsetMatches(actual, expected) {
   if (expected === actual) return true;
   if (expected && typeof expected === 'object' && !Array.isArray(expected)) {
@@ -1161,8 +1430,8 @@ function replayWorkflow(workflow, mockPack = {}, options = {}) {
     try {
       const forceExecuteLocally = Array.isArray(mockPack.allowLocalNodes) && mockPack.allowLocalNodes.includes(nodeName);
       if (isOutboundSideEffectNode(node) && !forceExecuteLocally) {
-        const renderedPayloads = items.map((item, idx) =>
-          evaluateParametersDeep(node.parameters || {}, {
+        const renderedPayloads = items.map((item, idx) => {
+          const payload = evaluateParametersDeep(node.parameters || {}, {
             currentItem: item,
             inputItems: items,
             itemIndex: idx,
@@ -1172,8 +1441,16 @@ function replayWorkflow(workflow, mockPack = {}, options = {}) {
             currentNodeName: node.name,
             env: runtimeState.env,
             nowIso: runtimeState.nowIso,
-          })
-        );
+          });
+          if (typeLower.includes('respondtowebhook')) {
+            return {
+              ...payload,
+              responseCode: payload.responseCode !== undefined ? Number(payload.responseCode) : 200,
+              respondWith: payload.respondWith ?? 'firstIncomingItem',
+            };
+          }
+          return payload;
+        });
 
         interceptedSideEffects.push({
           nodeName: node.name,
@@ -1240,6 +1517,16 @@ function replayWorkflow(workflow, mockPack = {}, options = {}) {
       } else if (typeLower.endsWith('.limit')) {
         const maxItems = Math.max(1, Number(node.parameters?.maxItems || 1));
         execResult = { outputBranches: [deepClone(items.slice(0, maxItems))], logs: [] };
+      } else if (typeLower.endsWith('.splitout')) {
+        execResult = executeSplitOutNode(node, items);
+      } else if (typeLower.endsWith('.aggregate')) {
+        execResult = executeAggregateNode(node, items);
+      } else if (typeLower.endsWith('.removeduplicates')) {
+        execResult = executeRemoveDuplicatesNode(node, items);
+      } else if (typeLower.endsWith('.sort')) {
+        execResult = executeSortNode(node, items);
+      } else if (typeLower.endsWith('.summarize')) {
+        execResult = executeSummarizeNode(node, items);
       } else {
         items.forEach((item, idx) => {
           evaluateParametersDeep(node.parameters || {}, {
@@ -1436,8 +1723,8 @@ async function replayWorkflowAsync(workflow, mockPack = {}, options = {}) {
     try {
       const forceExecuteLocally = Array.isArray(mockPack.allowLocalNodes) && mockPack.allowLocalNodes.includes(nodeName);
       if (isOutboundSideEffectNode(node) && !forceExecuteLocally) {
-        const renderedPayloads = items.map((item, idx) =>
-          evaluateParametersDeep(node.parameters || {}, {
+        const renderedPayloads = items.map((item, idx) => {
+          const payload = evaluateParametersDeep(node.parameters || {}, {
             currentItem: item,
             inputItems: items,
             itemIndex: idx,
@@ -1447,8 +1734,16 @@ async function replayWorkflowAsync(workflow, mockPack = {}, options = {}) {
             currentNodeName: node.name,
             env: runtimeState.env,
             nowIso: runtimeState.nowIso,
-          })
-        );
+          });
+          if (typeLower.includes('respondtowebhook')) {
+            return {
+              ...payload,
+              responseCode: payload.responseCode !== undefined ? Number(payload.responseCode) : 200,
+              respondWith: payload.respondWith ?? 'firstIncomingItem',
+            };
+          }
+          return payload;
+        });
 
         interceptedSideEffects.push({
           nodeName: node.name,
@@ -1515,6 +1810,16 @@ async function replayWorkflowAsync(workflow, mockPack = {}, options = {}) {
       } else if (typeLower.endsWith('.limit')) {
         const maxItems = Math.max(1, Number(node.parameters?.maxItems || 1));
         execResult = { outputBranches: [deepClone(items.slice(0, maxItems))], logs: [] };
+      } else if (typeLower.endsWith('.splitout')) {
+        execResult = executeSplitOutNode(node, items);
+      } else if (typeLower.endsWith('.aggregate')) {
+        execResult = executeAggregateNode(node, items);
+      } else if (typeLower.endsWith('.removeduplicates')) {
+        execResult = executeRemoveDuplicatesNode(node, items);
+      } else if (typeLower.endsWith('.sort')) {
+        execResult = executeSortNode(node, items);
+      } else if (typeLower.endsWith('.summarize')) {
+        execResult = executeSummarizeNode(node, items);
       } else {
         items.forEach((item, idx) => {
           evaluateParametersDeep(node.parameters || {}, {

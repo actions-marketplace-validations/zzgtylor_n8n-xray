@@ -1,9 +1,9 @@
-# 🩻 `n8n-xray` (v2.0.2) — 给黑盒 n8n 工作流拍 X 光
+# 🩻 `n8n-xray` (v2.1.0) — 给黑盒 n8n 工作流拍 X 光
 
 **简体中文** | **[English](./README.en.md)**
 
 <p>
-  <img src="./assets/badge-version.svg" alt="n8n-xray v2.0.2" />
+  <img src="./assets/badge-version.svg" alt="n8n-xray v2.1.0" />
   <img src="./assets/badge-deps.svg" alt="zero runtime dependencies" />
   <img src="./assets/badge-node.svg" alt="Node.js >= 18.0.0" />
   <img src="./assets/badge-types.svg" alt="TypeScript declarations included" />
@@ -160,6 +160,20 @@ const diff = diffWorkflows(oldWorkflow, newWorkflow, { lang: 'en' });
 const html = renderHtmlReport('diff', diff, { newWf: newWorkflow, lang: 'en' });
 const repoScan = scanDirectory('./workflows', { strict: true, lang: 'en' });
 ```
+
+### 6️⃣ 企业级进阶能力（v2.1.0）
+
+- **自定义配置与节点级忽略**：在项目根目录放置 `.n8n-xrayrc.json`（或传 `--config <path>`），支持 `rules` 级别覆盖（`off`/`warn`/`error`）、`ignore` 目录 glob、`customSecrets` 正则检测与脱敏（替换为 `<YOUR_CUSTOM_SECRET>`）、`allowlist` 白名单及默认 `lang`/`strict`。单个节点可通过 `node.notes` 中的 `@n8n-xray-ignore` 或 `@n8n-xray-ignore REL001, REF002` 精确抑制告警。
+- **n8n Public REST API 直连**：
+  ```bash
+  # 分页拉取线上工作流（支持 N8N_API_URL / N8N_BASE_URL 与 N8N_API_KEY 环境变量）
+  npx n8n-xray pull --url https://n8n.example.com --api-key $N8N_API_KEY --out ./workflows --active-only
+
+  # 直接按执行 ID 提取报错快照为本地 mock
+  npx n8n-xray extract-mock --execution-id 12345 --url https://n8n.example.com --api-key $N8N_API_KEY -o step.mock.json
+  ```
+- **Git 原生 Diff 与行级 Unified Diff**：`npx n8n-xray diff --git HEAD~1 path/to/workflow.json` 直接对比 Git 历史版本；`Code` 节点脚本与多行 `Prompt` 自动生成零依赖 LCS Unified Diff（Markdown ```` ```diff ```` / HTML 红绿高亮防 XSS）。
+- **SARIF 2.1.0 安全报告与回放节点扩展**：`npx n8n-xray check ./workflows --format sarif -o n8n-xray.sarif` 直出 GitHub Code Scanning 兼容报告；离线回放新增 `Split Out`、`Aggregate`、`Remove Duplicates`、`Sort`、`Summarize` 与 `Respond to Webhook` 拦截。
 
 ---
 

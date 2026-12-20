@@ -1,5 +1,32 @@
 export type XrayLang = 'zh' | 'en';
-export type ReportFormat = 'text' | 'markdown' | 'json' | 'html';
+export type ReportFormat = 'text' | 'markdown' | 'json' | 'html' | 'sarif';
+export type RuleSeverityOverride = 'off' | 'warn' | 'warning' | 'error';
+
+export interface CustomSecretRule {
+  name?: string;
+  pattern: string;
+  flags?: string;
+}
+
+export interface XrayConfig {
+  configPath?: string | null;
+  lang?: XrayLang;
+  strict?: boolean;
+  rules?: Record<string, RuleSeverityOverride>;
+  ignore?: string[];
+  customSecrets?: CustomSecretRule[];
+  allowlist?: Array<string | RegExp>;
+}
+
+export interface NodeIgnoreDirectives {
+  ignoreAll: boolean;
+  ignoredRules: Set<string>;
+}
+
+export interface CodeDiffEntry {
+  field: string;
+  unifiedDiff: string;
+}
 
 export interface N8nNode {
   id?: string;
@@ -57,6 +84,7 @@ export interface DiffModifiedNode {
   aiHosts?: string[];
   summaries: string[];
   fieldChanges: DiffFieldChange[];
+  codeDiffs?: CodeDiffEntry[];
 }
 
 export interface DiffEdge {
@@ -110,6 +138,11 @@ export interface LintFinding {
 export interface LintOptions {
   strict?: boolean;
   lang?: XrayLang;
+  config?: XrayConfig;
+}
+
+export interface SanitizeOptions {
+  config?: XrayConfig;
 }
 
 export interface LintResult {
@@ -147,6 +180,48 @@ export interface FormatLintOptions {
   sanitizeSummary?: SanitizeSummary | null;
   lang?: XrayLang;
   workflow?: N8nWorkflow;
+  targetPath?: string;
+}
+
+export interface SarifReportOptions {
+  targetPath?: string;
+  version?: string;
+}
+
+export interface PullWorkflowsOptions {
+  baseUrl?: string;
+  apiKey?: string;
+  outDir?: string;
+  activeOnly?: boolean;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+  lang?: XrayLang;
+}
+
+export interface PulledWorkflowFile {
+  id: string | null;
+  name: string;
+  active: boolean;
+  nodeCount: number;
+  fileName: string;
+  filePath: string;
+}
+
+export interface PullWorkflowsResult {
+  baseUrl: string;
+  outDir: string;
+  activeOnly: boolean;
+  pagesFetched: number;
+  count: number;
+  files: PulledWorkflowFile[];
+}
+
+export interface FetchExecutionOptions {
+  baseUrl?: string;
+  apiKey?: string;
+  executionId: string | number;
+  fetchImpl?: typeof fetch;
+  lang?: XrayLang;
 }
 
 export interface DirectoryFileResult {
@@ -357,17 +432,22 @@ export interface WorkflowGraph {
   allConnectedNames: Set<string>;
   getAncestors(nodeName: string): Set<string>;
   getDescendants(nodeName: string): Set<string>;
-  findCycles(): string[][];
+  findCycles(options?: { maxCycles?: number; maxSteps?: number }): string[][];
   computeTerminationMap(): Map<string, boolean>;
   findOrphanNodes(): N8nNode[];
 }
 
 export function diffWorkflows(oldWf: N8nWorkflow, newWf: N8nWorkflow, options?: DiffOptions): DiffResult;
 export function buildDiffMermaid(spec: Record<string, unknown>, options?: DiffOptions): string;
+export function buildUnifiedLineDiff(
+  oldText: string,
+  newText: string,
+  options?: { contextLines?: number; maxLines?: number }
+): string;
 export function formatDiffReport(diffResult: DiffResult, options?: FormatDiffOptions): string;
 
 export function lintWorkflow(workflow: N8nWorkflow, options?: LintOptions): LintResult;
-export function sanitizeWorkflow(workflow: N8nWorkflow): SanitizeResult;
+export function sanitizeWorkflow(workflow: N8nWorkflow, options?: SanitizeOptions): SanitizeResult;
 export function isLikelyPlaintextSecretValue(val: unknown): boolean;
 export function isN8nWorkflowObject(obj: unknown): obj is N8nWorkflow;
 export function scanDirectory(dirPath: string, options?: LintOptions): DirectoryScanResult;
@@ -381,6 +461,23 @@ export function formatGithubAnnotations(
   filePath?: string,
   options?: { lang?: XrayLang }
 ): string;
+export function formatSarifReport(
+  lintOrDirResult: LintResult | DirectoryScanResult,
+  options?: SarifReportOptions
+): string;
+
+export function loadConfig(
+  startDir?: string,
+  explicitConfigPath?: string | null,
+  options?: { lang?: XrayLang }
+): XrayConfig;
+export function parseNodeIgnoreDirectives(notes?: string): NodeIgnoreDirectives;
+export function matchesIgnorePatterns(relativePath: string, ignorePatterns?: string[]): boolean;
+export function isAllowlistedValue(value: unknown, allowlist?: Array<string | RegExp>): boolean;
+
+export function pullWorkflowsFromN8n(options?: PullWorkflowsOptions): Promise<PullWorkflowsResult>;
+export function fetchExecutionFromN8n(options: FetchExecutionOptions): Promise<Record<string, unknown>>;
+export function sanitizeWorkflowFilename(name?: string, fallbackId?: string): string;
 
 export function replayWorkflow(
   workflow: N8nWorkflow,

@@ -8,17 +8,19 @@ on:
 
 jobs:
   test:
-    name: Zero-Dependency Unit & CLI E2E Tests
-    runs-on: ubuntu-latest
+    name: Zero-Dependency Tests (${{ matrix.os }} / Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [18.x, 20.x, 22.x]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node-version: [20.x, 22.x]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
 
@@ -31,4 +33,5 @@ jobs:
           node ./bin/n8n-xray.js demo --lang en
           node ./bin/n8n-xray.js diff examples/workflow-v1.json examples/workflow-v2-clean.json
           node ./bin/n8n-xray.js check examples/workflow-v2-clean.json
+          node ./bin/n8n-xray.js check examples/workflow-v2-clean.json --format sarif
           node ./bin/n8n-xray.js test examples/workflow-v2-clean.json --mock examples/mock-step10.json

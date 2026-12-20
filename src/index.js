@@ -1,6 +1,6 @@
 'use strict';
 
-const { diffWorkflows, buildDiffMermaid, formatDiffReport } = require('./diff');
+const { diffWorkflows, buildDiffMermaid, buildUnifiedLineDiff, formatDiffReport } = require('./diff');
 const {
   lintWorkflow,
   sanitizeWorkflow,
@@ -10,11 +10,23 @@ const {
   formatLintReport,
   formatDirectoryLintReport,
   formatGithubAnnotations,
+  formatSarifReport,
 } = require('./lint');
 const { replayWorkflow, replayWorkflowAsync, extractMockFromExecution, formatReplayReport } = require('./replay');
 const { generatePrReport, truncateReport } = require('./prReport');
 const { runDemo, formatDemoReport } = require('./demo');
 const { initRepository, formatInitReport } = require('./init');
+const {
+  loadConfig,
+  parseNodeIgnoreDirectives,
+  matchesIgnorePatterns,
+  isAllowlistedValue,
+} = require('./config');
+const {
+  pullWorkflowsFromN8n,
+  fetchExecutionFromN8n,
+  sanitizeWorkflowFilename,
+} = require('./n8nApi');
 const {
   buildWorkflowTopologySvg,
   renderDiffHtmlReport,
@@ -31,6 +43,7 @@ const { resolveLang, escapeHtml } = require('./utils/helpers');
 module.exports = {
   diffWorkflows,
   buildDiffMermaid,
+  buildUnifiedLineDiff,
   formatDiffReport,
   lintWorkflow,
   sanitizeWorkflow,
@@ -40,6 +53,7 @@ module.exports = {
   formatLintReport,
   formatDirectoryLintReport,
   formatGithubAnnotations,
+  formatSarifReport,
   replayWorkflow,
   replayWorkflowAsync,
   extractMockFromExecution,
@@ -50,6 +64,13 @@ module.exports = {
   formatDemoReport,
   initRepository,
   formatInitReport,
+  loadConfig,
+  parseNodeIgnoreDirectives,
+  matchesIgnorePatterns,
+  isAllowlistedValue,
+  pullWorkflowsFromN8n,
+  fetchExecutionFromN8n,
+  sanitizeWorkflowFilename,
   buildWorkflowTopologySvg,
   renderDiffHtmlReport,
   renderLintHtmlReport,

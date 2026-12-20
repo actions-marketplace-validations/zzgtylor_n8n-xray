@@ -873,6 +873,19 @@ function wrapSelfContainedHtml({ title, subtitle, badgeHtml, bodyHtml, lang = 'z
     }
     html[data-theme="light"] .diff-del { color: #991b1b; }
     html[data-theme="light"] .diff-add { color: #065f46; }
+    .diff-hunk {
+      background: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      padding: 4px 12px;
+      font-weight: 600;
+    }
+    .diff-ctx {
+      color: var(--text-muted);
+      padding: 3px 12px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    html[data-theme="light"] .diff-hunk { color: #0369a1; }
 
     table.xray-table {
       width: 100%;
@@ -963,7 +976,30 @@ function renderDiffSectionBody(diffResult, { newWf, lang = 'zh', idPrefix = 'dif
 
   const fieldDiffCards = [];
   for (const mod of diffResult.modifiedNodes || []) {
-    for (const fc of (mod.fieldChanges || []).slice(0, 6)) {
+    const codeDiffFields = new Set((mod.codeDiffs || []).map((cd) => cd.field));
+    for (const cd of mod.codeDiffs || []) {
+      const diffLinesHtml = String(cd.unifiedDiff || '')
+        .split('\n')
+        .map((line) => {
+          const escaped = escapeHtml(line);
+          if (line.startsWith('@@')) {
+            return `<div class="diff-hunk">${escaped}</div>`;
+          }
+          if (line.startsWith('+')) {
+            return `<div class="diff-add">${escaped}</div>`;
+          }
+          if (line.startsWith('-')) {
+            return `<div class="diff-del">${escaped}</div>`;
+          }
+          return `<div class="diff-ctx">${escaped}</div>`;
+        })
+        .join('');
+      fieldDiffCards.push(`<div class="diff-box">
+        <div class="diff-head">[${escapeHtml(mod.name)}] · ${escapeHtml(cd.field)} (Unified Diff)</div>
+        ${diffLinesHtml}
+      </div>`);
+    }
+    for (const fc of (mod.fieldChanges || []).filter((x) => !codeDiffFields.has(x.field)).slice(0, 6)) {
       fieldDiffCards.push(`<div class="diff-box">
         <div class="diff-head">[${escapeHtml(mod.name)}] · ${escapeHtml(fc.field)}</div>
         <div class="diff-del">- ${escapeHtml(JSON.stringify(fc.before))}</div>

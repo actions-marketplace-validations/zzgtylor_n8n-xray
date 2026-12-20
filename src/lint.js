@@ -15,6 +15,13 @@ const {
 } = require('./utils/graph');
 const { extractNodeReferencesFromParameters } = require('./utils/expression');
 const { renderLintHtmlReport, renderDirectoryHtmlReport } = require('./htmlReport');
+const {
+  compileCustomSecretRegex,
+  isAllowlistedValue,
+  matchesIgnorePatterns,
+  parseNodeIgnoreDirectives,
+} = require('./config');
+const pkg = require('../package.json');
 
 const PLACEHOLDER_WORD_RE =
   /(?:your|here|replace|insert|enter|example|placeholder|dummy|changeme|change[_-\s]?me|todo|redacted|sanitized)/i;
@@ -324,7 +331,10 @@ function tryParseRawJsonContainer(str) {
   }
 }
 
-function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = false }) {
+function scanValueForSecrets(
+  value,
+  { nodeName, locationPath, findings, isEn = false, customSecrets = [], allowlist = [] }
+) {
   if (typeof value === 'string') {
     if (value.trim().length === 0) return false;
 
@@ -335,6 +345,8 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
         locationPath: `${locationPath}(json)`,
         findings,
         isEn,
+        customSecrets,
+        allowlist,
       });
     }
 
@@ -345,6 +357,7 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
       let m;
       while ((m = pat.regex.exec(value)) !== null) {
         if (isWebhookMatchPlaceholder(pat, m[0])) continue;
+        if (isAllowlistedValue(m[0], allowlist)) continue;
         matchedByPattern = true;
         findings.push({
           ruleId: 'SEC001',
@@ -367,6 +380,7 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
       while ((m = pat.regex.exec(value)) !== null) {
         if (pat.sanitizeAs === 'bearer' && (/\bsk-/.test(m[0]) || /\beyJ/.test(m[0]))) continue;
         if (isSecretPatternMatchPlaceholder(pat, m)) continue;
+        if (isAllowlistedValue(m[0], allowlist)) continue;
         matchedByPattern = true;
         findings.push({
           ruleId: 'SEC001',
@@ -383,6 +397,33 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
       }
     }
 
+    for (const custom of customSecrets) {
+      const re = compileCustomSecretRegex(custom);
+      if (!re) continue;
+      let m;
+      while ((m = re.exec(value)) !== null) {
+        if (!m[0]) {
+          re.lastIndex += 1;
+          continue;
+        }
+        if (isPureDynamicOrPlaceholder(m[0])) continue;
+        if (isAllowlistedValue(m[0], allowlist)) continue;
+        matchedByPattern = true;
+        findings.push({
+          ruleId: 'SEC001',
+          severity: 'error',
+          nodeName,
+          path: locationPath,
+          message: isEn
+            ? `Hardcoded custom secret (${custom.name}) detected in plaintext (${maskSecretPreview(m[0])})`
+            : `检测到自定义敏感规则 (${custom.name}) 明文硬编码 (${maskSecretPreview(m[0])})`,
+          suggestion: isEn
+            ? 'Migrate to n8n Credentials store or run `n8n-xray check --sanitize` to replace with `<YOUR_CUSTOM_SECRET>`'
+            : '请迁移至 n8n Credentials 或执行 `n8n-xray check --sanitize` 一键脱敏为 `<YOUR_CUSTOM_SECRET>`',
+        });
+      }
+    }
+
     return matchedByPattern;
   }
 
@@ -393,6 +434,8 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
         locationPath: `${locationPath}[${idx}]`,
         findings,
         isEn,
+        customSecrets,
+        allowlist,
       });
     });
     return false;
@@ -409,8 +452,10 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
         locationPath: `${locationPath}.value(${value.name})`,
         findings,
         isEn,
+        customSecrets,
+        allowlist,
       });
-      if (!hitPattern && isLikelyPlaintextSecretValue(value.value)) {
+      if (!hitPattern && isLikelyPlaintextSecretValue(value.value) && !isAllowlistedValue(value.value, allowlist)) {
         findings.push({
           ruleId: 'SEC001',
           severity: 'error',
@@ -435,8 +480,10 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
           locationPath: nextPath,
           findings,
           isEn,
+          customSecrets,
+          allowlist,
         });
-        if (!hitPattern && isLikelyPlaintextSecretValue(v)) {
+        if (!hitPattern && isLikelyPlaintextSecretValue(v) && !isAllowlistedValue(v, allowlist)) {
           const envVarName = k.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
           findings.push({
             ruleId: 'SEC001',
@@ -457,6 +504,8 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
           locationPath: nextPath,
           findings,
           isEn,
+          customSecrets,
+          allowlist,
         });
       }
     }
@@ -467,10 +516,16 @@ function scanValueForSecrets(value, { nodeName, locationPath, findings, isEn = f
 /**
  * Runs all static safety, integrity, loop, and production reliability checks on a workflow JSON.
  */
-function lintWorkflow(workflow, { strict = false, lang } = {}) {
-  const resolvedLang = resolveLang(lang);
+function lintWorkflow(workflow, { strict, lang, config } = {}) {
+  const effectiveConfig = config && typeof config === 'object' ? config : {};
+  const effectiveStrict = strict !== undefined ? Boolean(strict) : Boolean(effectiveConfig.strict);
+  const resolvedLang = resolveLang(lang !== undefined ? lang : effectiveConfig.lang);
   const isEn = resolvedLang === 'en';
-  const findings = [];
+  const customSecrets = Array.isArray(effectiveConfig.customSecrets) ? effectiveConfig.customSecrets : [];
+  const allowlist = Array.isArray(effectiveConfig.allowlist) ? effectiveConfig.allowlist : [];
+  const ruleOverrides = effectiveConfig.rules && typeof effectiveConfig.rules === 'object' ? effectiveConfig.rules : {};
+  const rawFindings = [];
+  const findings = rawFindings;
   const graph = buildWorkflowGraph(workflow);
   const allNodes = graph.nodes;
   const executableNodes = allNodes.filter((n) => n && !isStickyNote(n));
@@ -483,6 +538,8 @@ function lintWorkflow(workflow, { strict = false, lang } = {}) {
       locationPath: 'parameters',
       findings,
       isEn,
+      customSecrets,
+      allowlist,
     });
   }
   if (workflow?.pinData && Object.keys(workflow.pinData).length > 0) {
@@ -492,6 +549,8 @@ function lintWorkflow(workflow, { strict = false, lang } = {}) {
         locationPath: `pinData.${pinnedNodeName}`,
         findings,
         isEn,
+        customSecrets,
+        allowlist,
       });
     }
   }
@@ -645,18 +704,46 @@ function lintWorkflow(workflow, { strict = false, lang } = {}) {
     });
   }
 
-  const errors = findings.filter((f) => f.severity === 'error');
-  const warnings = findings.filter((f) => f.severity === 'warning');
-  const passed = strict ? errors.length === 0 && warnings.length === 0 : errors.length === 0;
+  // 5. Apply node-level `@n8n-xray-ignore` directives and `.n8n-xrayrc.json` rule severity overrides
+  const nodeIgnoreMap = new Map();
+  for (const node of executableNodes) {
+    if (node?.name && typeof node.notes === 'string' && node.notes.includes('@n8n-xray-ignore')) {
+      nodeIgnoreMap.set(node.name, parseNodeIgnoreDirectives(node.notes));
+    }
+  }
+
+  const finalFindings = [];
+  for (const f of rawFindings) {
+    const ruleKey = String(f.ruleId || '').toUpperCase();
+    const override = ruleOverrides[ruleKey];
+    if (override === 'off') continue;
+
+    const ignoreDir = nodeIgnoreMap.get(f.nodeName);
+    if (ignoreDir && (ignoreDir.ignoreAll || ignoreDir.ignoredRules.has(ruleKey))) {
+      continue;
+    }
+
+    if (override === 'warn' || override === 'warning') {
+      finalFindings.push({ ...f, severity: 'warning' });
+    } else if (override === 'error') {
+      finalFindings.push({ ...f, severity: 'error' });
+    } else {
+      finalFindings.push(f);
+    }
+  }
+
+  const errors = finalFindings.filter((f) => f.severity === 'error');
+  const warnings = finalFindings.filter((f) => f.severity === 'warning');
+  const passed = effectiveStrict ? errors.length === 0 && warnings.length === 0 : errors.length === 0;
 
   return {
     passed,
-    strict,
+    strict: effectiveStrict,
     workflowName: workflow?.name || 'Untitled Workflow',
     nodeCount: executableNodes.length,
     errorCount: errors.length,
     warningCount: warnings.length,
-    findings,
+    findings: finalFindings,
   };
 }
 
@@ -755,7 +842,10 @@ function patchRawJsonStringPreservingFormat(rawJsonStr, origObj, cleanObj) {
   return JSON.stringify(cleanObj);
 }
 
-function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = false, parentKey = '', stats }) {
+function sanitizeStringValue(
+  str,
+  { isCodeScript = false, usePlaceholderOnly = false, parentKey = '', stats, customSecrets = [], allowlist = [] }
+) {
   if (typeof str !== 'string' || str.length === 0) return str;
 
   if (!isCodeScript && !usePlaceholderOnly) {
@@ -766,7 +856,10 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
         webhooksRedacted: 0,
         piiRedacted: 0,
       };
-      const cleanedJsonObj = sanitizeParametersDeep(parsedJson, subStats, parentKey, true);
+      const cleanedJsonObj = sanitizeParametersDeep(parsedJson, subStats, parentKey, true, {
+        customSecrets,
+        allowlist,
+      });
       const totalChanges =
         subStats.secretsRedacted + subStats.webhooksRedacted + subStats.piiRedacted;
       if (totalChanges === 0) {
@@ -787,7 +880,7 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
     if (pat.regex.test(out)) {
       pat.regex.lastIndex = 0;
       out = out.replace(pat.regex, (fullMatch) => {
-        if (isWebhookMatchPlaceholder(pat, fullMatch)) return fullMatch;
+        if (isWebhookMatchPlaceholder(pat, fullMatch) || isAllowlistedValue(fullMatch, allowlist)) return fullMatch;
         stats.webhooksRedacted++;
         return pat.replacement;
       });
@@ -799,7 +892,8 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
       pat.regex.lastIndex = 0;
       if (pat.regex.test(out)) {
         pat.regex.lastIndex = 0;
-        out = out.replace(pat.regex, () => {
+        out = out.replace(pat.regex, (fullMatch) => {
+          if (isAllowlistedValue(fullMatch, allowlist)) return fullMatch;
           stats.secretsRedacted++;
           return '<YOUR_PRIVATE_KEY_PEM>';
         });
@@ -809,7 +903,7 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
       if (pat.regex.test(out)) {
         pat.regex.lastIndex = 0;
         out = out.replace(pat.regex, (full, prefix, pwd, suffix) => {
-          if (isPureDynamicOrPlaceholder(pwd)) return full;
+          if (isPureDynamicOrPlaceholder(pwd) || isAllowlistedValue(full, allowlist)) return full;
           stats.secretsRedacted++;
           return `${prefix}<YOUR_DB_PASSWORD>${suffix}`;
         });
@@ -823,7 +917,7 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
     let replacedBearer = false;
     out = out.replace(bearerFullRe, (full) => {
       const tokenPart = full.replace(/^Bearer\s+/i, '');
-      if (isPureDynamicOrPlaceholder(tokenPart)) return full;
+      if (isPureDynamicOrPlaceholder(tokenPart) || isAllowlistedValue(full, allowlist)) return full;
       replacedBearer = true;
       stats.secretsRedacted++;
       if (plainMode) return 'Bearer <YOUR_API_KEY>';
@@ -839,14 +933,29 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
     pat.regex.lastIndex = 0;
     if (pat.regex.test(out)) {
       pat.regex.lastIndex = 0;
-      out = out.replace(pat.regex, () => {
+      let replacedToken = false;
+      out = out.replace(pat.regex, (fullMatch) => {
+        if (isAllowlistedValue(fullMatch, allowlist)) return fullMatch;
+        replacedToken = true;
         stats.secretsRedacted++;
         return plainMode ? '<YOUR_API_KEY>' : '{{ $env.API_KEY }}';
       });
-      if (!plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
+      if (replacedToken && !plainMode && !out.startsWith('=') && out.includes('{{ $env.API_KEY }}')) {
         out = '=' + out;
       }
     }
+  }
+
+  for (const custom of customSecrets) {
+    const re = compileCustomSecretRegex(custom);
+    if (!re) continue;
+    out = out.replace(re, (fullMatch) => {
+      if (!fullMatch || isPureDynamicOrPlaceholder(fullMatch) || isAllowlistedValue(fullMatch, allowlist)) {
+        return fullMatch;
+      }
+      stats.secretsRedacted++;
+      return '<YOUR_CUSTOM_SECRET>';
+    });
   }
 
   const emailRe = /(?<!:\/\/)\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -886,21 +995,36 @@ function sanitizeStringValue(str, { isCodeScript = false, usePlaceholderOnly = f
   return out;
 }
 
-function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral = false) {
+function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral = false, opts = {}) {
   const isCodeKey = /^(?:jsCode|functionCode|pythonCode)$/i.test(parentKey);
+  const customSecrets = opts.customSecrets || [];
+  const allowlist = opts.allowlist || [];
 
   if (typeof value === 'string') {
     if (!isCodeKey && !insideJsonLiteral && tryParseRawJsonContainer(value)) {
-      return sanitizeStringValue(value, { isCodeScript: false, usePlaceholderOnly: false, parentKey, stats });
+      return sanitizeStringValue(value, {
+        isCodeScript: false,
+        usePlaceholderOnly: false,
+        parentKey,
+        stats,
+        customSecrets,
+        allowlist,
+      });
     }
 
-    if (SENSITIVE_KEY_RE.test(parentKey) && isLikelyPlaintextSecretValue(value)) {
+    if (
+      SENSITIVE_KEY_RE.test(parentKey) &&
+      isLikelyPlaintextSecretValue(value) &&
+      !isAllowlistedValue(value, allowlist)
+    ) {
       const prevCount = stats.secretsRedacted + stats.webhooksRedacted;
       const patternCleaned = sanitizeStringValue(value, {
         isCodeScript: isCodeKey,
         usePlaceholderOnly: insideJsonLiteral,
         parentKey,
         stats,
+        customSecrets,
+        allowlist,
       });
       if (stats.secretsRedacted + stats.webhooksRedacted > prevCount) {
         return patternCleaned;
@@ -917,11 +1041,13 @@ function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral 
       usePlaceholderOnly: insideJsonLiteral,
       parentKey,
       stats,
+      customSecrets,
+      allowlist,
     });
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeParametersDeep(item, stats, parentKey, insideJsonLiteral));
+    return value.map((item) => sanitizeParametersDeep(item, stats, parentKey, insideJsonLiteral, opts));
   }
 
   if (value && typeof value === 'object') {
@@ -936,11 +1062,13 @@ function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral 
         usePlaceholderOnly: insideJsonLiteral,
         parentKey: value.name.trim(),
         stats,
+        customSecrets,
+        allowlist,
       });
       out.name = value.name;
       if (cleanedVal !== value.value) {
         out.value = cleanedVal;
-      } else if (isLikelyPlaintextSecretValue(value.value)) {
+      } else if (isLikelyPlaintextSecretValue(value.value) && !isAllowlistedValue(value.value, allowlist)) {
         stats.secretsRedacted++;
         if (insideJsonLiteral) {
           out.value = /^authorization$/i.test(value.name.trim())
@@ -956,14 +1084,14 @@ function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral 
       }
       for (const [k, v] of Object.entries(value)) {
         if (k !== 'name' && k !== 'value') {
-          out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral);
+          out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral, opts);
         }
       }
       return out;
     }
 
     for (const [k, v] of Object.entries(value)) {
-      out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral);
+      out[k] = sanitizeParametersDeep(v, stats, k, insideJsonLiteral, opts);
     }
     return out;
   }
@@ -974,7 +1102,12 @@ function sanitizeParametersDeep(value, stats, parentKey = '', insideJsonLiteral 
 /**
  * Produces a sanitized copy of a workflow JSON safe for public sharing on GitHub / X.
  */
-function sanitizeWorkflow(workflow) {
+function sanitizeWorkflow(workflow, { config } = {}) {
+  const effectiveConfig = config && typeof config === 'object' ? config : {};
+  const sanitizeOpts = {
+    customSecrets: Array.isArray(effectiveConfig.customSecrets) ? effectiveConfig.customSecrets : [],
+    allowlist: Array.isArray(effectiveConfig.allowlist) ? effectiveConfig.allowlist : [],
+  };
   const clean = deepClone(workflow);
   const stats = {
     secretsRedacted: 0,
@@ -988,7 +1121,7 @@ function sanitizeWorkflow(workflow) {
   if (Array.isArray(clean.nodes)) {
     for (const node of clean.nodes) {
       if (node.parameters) {
-        node.parameters = sanitizeParametersDeep(node.parameters, stats, 'parameters', false);
+        node.parameters = sanitizeParametersDeep(node.parameters, stats, 'parameters', false, sanitizeOpts);
       }
       if (node.credentials && typeof node.credentials === 'object') {
         for (const [credType, credVal] of Object.entries(node.credentials)) {
@@ -1067,9 +1200,12 @@ function isN8nWorkflowObject(obj) {
 /**
  * Recursively scans a directory for genuine n8n workflow JSON files and runs `lintWorkflow` on each.
  */
-function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = false } = {}) {
-  const resolvedLang = resolveLang(lang);
+function scanDirectory(dirPath, { strict, lang, config, _collectWorkflows = false } = {}) {
+  const effectiveConfig = config && typeof config === 'object' ? config : {};
+  const effectiveStrict = strict !== undefined ? Boolean(strict) : Boolean(effectiveConfig.strict);
+  const resolvedLang = resolveLang(lang !== undefined ? lang : effectiveConfig.lang);
   const isEn = resolvedLang === 'en';
+  const ignorePatterns = Array.isArray(effectiveConfig.ignore) ? effectiveConfig.ignore : [];
   const resolvedDir = path.resolve(dirPath);
 
   if (!fs.existsSync(resolvedDir)) {
@@ -1081,22 +1217,30 @@ function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = fals
   }
 
   const jsonFiles = [];
+  const ignoredFiles = [];
   function walkDir(curr) {
     const entries = fs.readdirSync(curr, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
+      const fullPath = path.join(curr, ent.name);
+      const relPosix = path.relative(resolvedDir, fullPath).split(path.sep).join('/');
       if (ent.isDirectory()) {
         if (IGNORED_SCAN_DIRS.has(ent.name) || ent.name.startsWith('.tmp-')) continue;
-        walkDir(path.join(curr, ent.name));
+        if (ignorePatterns.length > 0 && matchesIgnorePatterns(`${relPosix}/`, ignorePatterns)) continue;
+        walkDir(fullPath);
       } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.json')) {
-        jsonFiles.push(path.join(curr, ent.name));
+        if (ignorePatterns.length > 0 && matchesIgnorePatterns(relPosix, ignorePatterns)) {
+          ignoredFiles.push(relPosix);
+          continue;
+        }
+        jsonFiles.push(fullPath);
       }
     }
   }
   walkDir(resolvedDir);
 
   const results = [];
-  const skippedFiles = [];
+  const skippedFiles = [...ignoredFiles];
   const workflowsByPath = new Map();
 
   for (const absFile of jsonFiles) {
@@ -1120,7 +1264,7 @@ function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = fals
       continue;
     }
 
-    const lintRes = lintWorkflow(parsed, { strict, lang: resolvedLang });
+    const lintRes = lintWorkflow(parsed, { strict: effectiveStrict, lang: resolvedLang, config: effectiveConfig });
     if (_collectWorkflows) {
       workflowsByPath.set(absFile, parsed);
     }
@@ -1144,7 +1288,7 @@ function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = fals
 
   const summary = {
     passed,
-    strict,
+    strict: effectiveStrict,
     directory: dirPath,
     totalWorkflows: results.length,
     passedCount,
@@ -1152,6 +1296,7 @@ function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = fals
     totalErrors,
     totalWarnings,
     skippedFiles,
+    ignoredFiles,
     results,
   };
 
@@ -1163,6 +1308,139 @@ function scanDirectory(dirPath, { strict = false, lang, _collectWorkflows = fals
   }
 
   return summary;
+}
+
+const SARIF_RULES = [
+  {
+    id: 'SEC001',
+    name: 'HardcodedSecret',
+    shortDescription: { text: 'Hardcoded secret, API key, token, or private webhook URL' },
+    defaultConfiguration: { level: 'error' },
+  },
+  {
+    id: 'REF001',
+    name: 'BrokenNodeReference',
+    shortDescription: { text: 'Expression references a non-existent or renamed node' },
+    defaultConfiguration: { level: 'error' },
+  },
+  {
+    id: 'REF002',
+    name: 'NonUpstreamNodeReference',
+    shortDescription: { text: 'Expression references a node that is not an upstream ancestor' },
+    defaultConfiguration: { level: 'warning' },
+  },
+  {
+    id: 'LOOP001',
+    name: 'UnconditionalInfiniteLoop',
+    shortDescription: { text: 'Directed cycle with no terminating exit branch' },
+    defaultConfiguration: { level: 'error' },
+  },
+  {
+    id: 'LOOP002',
+    name: 'UnguardedAiLoop',
+    shortDescription: { text: 'LLM/AI node inside a cycle without max iteration guard' },
+    defaultConfiguration: { level: 'warning' },
+  },
+  {
+    id: 'REL001',
+    name: 'MissingErrorWorkflow',
+    shortDescription: { text: 'Production trigger workflow lacks errorWorkflow or node fallback' },
+    defaultConfiguration: { level: 'warning' },
+  },
+  {
+    id: 'REL002',
+    name: 'OrphanNode',
+    shortDescription: { text: 'Executable node has zero incoming or outgoing connections' },
+    defaultConfiguration: { level: 'warning' },
+  },
+];
+
+/**
+ * Formats a single `lintWorkflow` result or directory `scanDirectory` result
+ * as an OASIS SARIF 2.1.0 JSON string for GitHub Code Scanning / enterprise CI.
+ */
+function formatSarifReport(lintOrDirResult, { targetPath = 'workflow.json', version = pkg.version } = {}) {
+  const toPosixUri = (p) => String(p || 'workflow.json').replace(/\\/g, '/').replace(/^\.\//, '');
+  const sarifResults = [];
+
+  if (Array.isArray(lintOrDirResult?.results)) {
+    const baseDir = lintOrDirResult.directory ? String(lintOrDirResult.directory).replace(/\\/g, '/') : '';
+    for (const entry of lintOrDirResult.results) {
+      const uri = toPosixUri(
+        baseDir && baseDir !== '.' ? path.posix.join(baseDir, String(entry.relativePath || '').replace(/\\/g, '/')) : entry.relativePath || entry.filePath
+      );
+      for (const f of entry.findings || []) {
+        sarifResults.push({
+          ruleId: f.ruleId,
+          level: f.severity === 'error' ? 'error' : 'warning',
+          message: {
+            text: `[${f.nodeName}] (${f.path}): ${f.message}${f.suggestion ? ` | ${f.suggestion}` : ''}`,
+          },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri },
+              },
+              logicalLocations: [
+                {
+                  name: f.nodeName,
+                  fullyQualifiedName: `${entry.workflowName || uri} :: ${f.nodeName} :: ${f.path}`,
+                  kind: 'node',
+                },
+              ],
+            },
+          ],
+        });
+      }
+    }
+  } else {
+    const uri = toPosixUri(targetPath);
+    for (const f of lintOrDirResult?.findings || []) {
+      sarifResults.push({
+        ruleId: f.ruleId,
+        level: f.severity === 'error' ? 'error' : 'warning',
+        message: {
+          text: `[${f.nodeName}] (${f.path}): ${f.message}${f.suggestion ? ` | ${f.suggestion}` : ''}`,
+        },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri },
+            },
+            logicalLocations: [
+              {
+                name: f.nodeName,
+                fullyQualifiedName: `${lintOrDirResult?.workflowName || uri} :: ${f.nodeName} :: ${f.path}`,
+                kind: 'node',
+              },
+            ],
+          },
+        ],
+      });
+    }
+  }
+
+  return JSON.stringify(
+    {
+      $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'n8n-xray',
+              version: String(version || pkg.version),
+              informationUri: 'https://github.com/zzgtylor/n8n-xray',
+              rules: SARIF_RULES,
+            },
+          },
+          results: sarifResults,
+        },
+      ],
+    },
+    null,
+    2
+  );
 }
 
 function formatGithubAnnotations(lintResult, filePath = 'workflow.json', { lang } = {}) {
@@ -1181,6 +1459,10 @@ function formatGithubAnnotations(lintResult, filePath = 'workflow.json', { lang 
 function formatDirectoryLintReport(scanResult, { format = 'text', color, lang } = {}) {
   const resolvedLang = resolveLang(lang);
   const isEn = resolvedLang === 'en';
+
+  if (format === 'sarif') {
+    return formatSarifReport(scanResult);
+  }
 
   if (format === 'json') {
     return JSON.stringify(scanResult, null, 2);
@@ -1301,9 +1583,13 @@ function formatDirectoryLintReport(scanResult, { format = 'text', color, lang } 
   return out.join('\n');
 }
 
-function formatLintReport(lintResult, { format = 'text', color, sanitizeSummary, lang, workflow } = {}) {
+function formatLintReport(lintResult, { format = 'text', color, sanitizeSummary, lang, workflow, targetPath } = {}) {
   const resolvedLang = resolveLang(lang);
   const isEn = resolvedLang === 'en';
+
+  if (format === 'sarif') {
+    return formatSarifReport(lintResult, { targetPath: targetPath || lintResult.workflowName || 'workflow.json' });
+  }
 
   if (format === 'json') {
     return JSON.stringify(
@@ -1462,4 +1748,5 @@ module.exports = {
   formatLintReport,
   formatDirectoryLintReport,
   formatGithubAnnotations,
+  formatSarifReport,
 };

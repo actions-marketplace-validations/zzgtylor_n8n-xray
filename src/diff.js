@@ -243,6 +243,116 @@ function summarizeConditionDiff(nodeName, oldNode, newNode, isEn = false) {
   return summaries.length > 0 ? summaries : null;
 }
 
+/**
+ * Zero-dependency LCS line-level unified diff generator (`@@ -a,b +c,d @@`).
+ */
+function buildUnifiedLineDiff(oldText, newText, { contextLines = 2, maxLines = 400 } = {}) {
+  const oldLines = String(oldText ?? '').replace(/\r\n/g, '\n').split('\n');
+  const newLines = String(newText ?? '').replace(/\r\n/g, '\n').split('\n');
+
+  if (oldLines.length === newLines.length && oldLines.every((l, i) => l === newLines[i])) {
+    return '';
+  }
+
+  // Fallback for very large texts to keep memory/CPU bounded
+  const useSimpleDiff = oldLines.length > maxLines || newLines.length > maxLines;
+  let ops = [];
+
+  if (useSimpleDiff) {
+    let prefix = 0;
+    const minLen = Math.min(oldLines.length, newLines.length);
+    while (prefix < minLen && oldLines[prefix] === newLines[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    for (let i = 0; i < prefix; i++) ops.push({ type: 'eq', line: oldLines[i], oldNo: i + 1, newNo: i + 1 });
+    for (let i = prefix; i < oldLines.length - suffix; i++) ops.push({ type: 'del', line: oldLines[i], oldNo: i + 1 });
+    for (let i = prefix; i < newLines.length - suffix; i++) ops.push({ type: 'add', line: newLines[i], newNo: i + 1 });
+    for (let i = oldLines.length - suffix; i < oldLines.length; i++) {
+      ops.push({ type: 'eq', line: oldLines[i], oldNo: i + 1, newNo: newLines.length - (oldLines.length - i) + 1 });
+    }
+  } else {
+    const m = oldLines.length;
+    const n = newLines.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (oldLines[i] === newLines[j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (oldLines[i] === newLines[j]) {
+        ops.push({ type: 'eq', line: oldLines[i], oldNo: i + 1, newNo: j + 1 });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: 'del', line: oldLines[i], oldNo: i + 1 });
+        i++;
+      } else {
+        ops.push({ type: 'add', line: newLines[j], newNo: j + 1 });
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: 'del', line: oldLines[i], oldNo: i + 1 });
+      i++;
+    }
+    while (j < n) {
+      ops.push({ type: 'add', line: newLines[j], newNo: j + 1 });
+      j++;
+    }
+  }
+
+  // Group into hunks with contextLines
+  const changeIndices = [];
+  ops.forEach((op, idx) => {
+    if (op.type !== 'eq') changeIndices.push(idx);
+  });
+  if (changeIndices.length === 0) return '';
+
+  const hunks = [];
+  let start = Math.max(0, changeIndices[0] - contextLines);
+  let end = Math.min(ops.length - 1, changeIndices[0] + contextLines);
+  for (let k = 1; k < changeIndices.length; k++) {
+    const nextStart = Math.max(0, changeIndices[k] - contextLines);
+    const nextEnd = Math.min(ops.length - 1, changeIndices[k] + contextLines);
+    if (nextStart <= end + 1) {
+      end = Math.max(end, nextEnd);
+    } else {
+      hunks.push([start, end]);
+      start = nextStart;
+      end = nextEnd;
+    }
+  }
+  hunks.push([start, end]);
+
+  const outLines = [];
+  for (const [hStart, hEnd] of hunks) {
+    const slice = ops.slice(hStart, hEnd + 1);
+    const firstOld = slice.find((o) => o.oldNo !== undefined)?.oldNo ?? 1;
+    const firstNew = slice.find((o) => o.newNo !== undefined)?.newNo ?? 1;
+    const oldCount = slice.filter((o) => o.type !== 'add').length;
+    const newCount = slice.filter((o) => o.type !== 'del').length;
+    outLines.push(`@@ -${firstOld},${oldCount} +${firstNew},${newCount} @@`);
+    for (const op of slice) {
+      const prefix = op.type === 'add' ? '+' : op.type === 'del' ? '-' : ' ';
+      outLines.push(`${prefix}${op.line}`);
+    }
+  }
+  return outLines.join('\n');
+}
+
 function summarizeCodeDiff(nodeName, oldCode, newCode, isEn = false) {
   const oldLines = String(oldCode || '').split('\n');
   const newLines = String(newCode || '').split('\n');
@@ -397,6 +507,7 @@ function summarizeNodeModification(oldNode, newNode, aiHosts = [], isEn = false)
       : '';
   const summaries = [];
   const fieldChanges = [];
+  const codeDiffs = [];
 
   // 1. Node rename
   if (oldNode.name !== newNode.name) {
@@ -461,8 +572,14 @@ function summarizeNodeModification(oldNode, newNode, aiHosts = [], isEn = false)
     // 4b. Code / Function node script diff
     if (typeLower.endsWith('.code') || typeLower.endsWith('.function') || typeLower.endsWith('.functionitem')) {
       for (const codeKey of ['jsCode', 'functionCode', 'pythonCode']) {
-        if ((oldParams[codeKey] ?? '') !== (newParams[codeKey] ?? '')) {
-          summaries.push(summarizeCodeDiff(displayName, oldParams[codeKey] ?? '', newParams[codeKey] ?? '', isEn));
+        const oldCodeVal = oldParams[codeKey] ?? '';
+        const newCodeVal = newParams[codeKey] ?? '';
+        if (oldCodeVal !== newCodeVal) {
+          summaries.push(summarizeCodeDiff(displayName, oldCodeVal, newCodeVal, isEn));
+          const unifiedDiff = buildUnifiedLineDiff(oldCodeVal, newCodeVal, { contextLines: 2 });
+          if (unifiedDiff) {
+            codeDiffs.push({ field: `parameters.${codeKey}`, unifiedDiff });
+          }
           coveredPaths.add(codeKey);
         }
       }
@@ -480,6 +597,12 @@ function summarizeNodeModification(oldNode, newNode, aiHosts = [], isEn = false)
         const nText = newMap.get(pPath) || '';
         if (oText !== nText) {
           summaries.push(summarizePromptDiff(displayName, oText, nText, isEn) + hostSuffix);
+          if (oText.includes('\n') || nText.includes('\n')) {
+            const unifiedDiff = buildUnifiedLineDiff(oText, nText, { contextLines: 2 });
+            if (unifiedDiff) {
+              codeDiffs.push({ field: `parameters.${pPath}`, unifiedDiff });
+            }
+          }
           coveredPaths.add(pPath);
         }
       }
@@ -642,6 +765,7 @@ function summarizeNodeModification(oldNode, newNode, aiHosts = [], isEn = false)
     isModified: summaries.length > 0,
     summaries,
     fieldChanges,
+    codeDiffs,
   };
 }
 
@@ -795,6 +919,7 @@ function diffWorkflows(oldWf, newWf, options = {}) {
         aiHosts: aiHosts.length > 0 ? aiHosts : undefined,
         summaries: mod.summaries,
         fieldChanges: mod.fieldChanges,
+        ...(mod.codeDiffs.length > 0 ? { codeDiffs: mod.codeDiffs } : {}),
       });
     } else {
       unchangedNodes.push({
@@ -1090,6 +1215,24 @@ function formatDiffReport(diffResult, { format = 'text', color, lang, oldWf, new
       md.push('');
     }
 
+    const allCodeDiffs = [];
+    for (const m of diffResult.modifiedNodes || []) {
+      for (const cd of m.codeDiffs || []) {
+        allCodeDiffs.push({ nodeName: m.name, field: cd.field, unifiedDiff: cd.unifiedDiff });
+      }
+    }
+    if (allCodeDiffs.length > 0) {
+      md.push(isEn ? '### 🧩 Code & Prompt Unified Diff' : '### 🧩 脚本与 Prompt 逐行 Unified Diff');
+      md.push('');
+      for (const item of allCodeDiffs) {
+        md.push(`#### \`[${item.nodeName}]\` · \`${item.field}\``);
+        md.push('```diff');
+        md.push(item.unifiedDiff);
+        md.push('```');
+        md.push('');
+      }
+    }
+
     md.push(isEn ? '### 🗺️ Logic Change Flowchart (Mermaid)' : '### 🗺️ 逻辑变更拓扑图 (Mermaid)');
     md.push('');
     md.push('```mermaid');
@@ -1184,5 +1327,6 @@ function formatDiffReport(diffResult, { format = 'text', color, lang, oldWf, new
 module.exports = {
   diffWorkflows,
   buildDiffMermaid,
+  buildUnifiedLineDiff,
   formatDiffReport,
 };
